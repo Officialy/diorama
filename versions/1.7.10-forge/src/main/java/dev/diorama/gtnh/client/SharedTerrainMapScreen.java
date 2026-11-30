@@ -2,6 +2,7 @@ package dev.diorama.gtnh.client;
 
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.GuiTextField;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.resources.I18n;
 
@@ -31,6 +32,10 @@ final class SharedTerrainMapScreen extends GuiScreen {
     private @Nullable GuiButton followHeight;
     private int lastX, lastY;
     private int prospectMode;
+    private boolean hideDepleted,useNei;
+    private String depositQuery="";
+    private @Nullable GuiTextField depositSearch;
+    private @Nullable GuiButton depletionButton,neiButton,nearestButton;
     private final LegacyProspectingOverlay prospecting = new LegacyProspectingOverlay();
     private LegacyProspectingOverlay.@Nullable Marker hoveredDeposit;
 
@@ -76,6 +81,16 @@ final class SharedTerrainMapScreen extends GuiScreen {
         if (dimension != null && LegacyProspectingOverlay.installed())
             buttonList.add(new GuiButton(5, WAYPOINT_X, LAYER_Y, WAYPOINT_WIDTH, BUTTON_HEIGHT, depositLabel()));
         buttonList.add(new GuiButton(6, BUTTON_X, LAYER_Y + 24, BUTTON_WIDTH, BUTTON_HEIGHT, "Export PNG"));
+        depositSearch=null;
+        if(dimension!=null&&LegacyProspectingOverlay.installed()){
+            depositSearch=new GuiTextField(fontRendererObj,6,LAYER_Y+48,Math.max(60,Math.min(148,width-12)),20);
+            depositSearch.setMaxStringLength(80);depositSearch.setText(depositQuery);
+            depletionButton=new GuiButton(7,6,LAYER_Y+72,100,20,hideDepleted?"Active only":"All deposits");
+            neiButton=new GuiButton(8,110,LAYER_Y+72,92,20,useNei?"NEI: On":"NEI: Off");
+            nearestButton=new GuiButton(9,206,LAYER_Y+72,100,20,"Find nearest");
+            buttonList.add(depletionButton);buttonList.add(neiButton);buttonList.add(nearestButton);
+            updateDepositControls();
+        }
         dragging = false;
         if (!initialized) {
             recenter();
@@ -85,6 +100,14 @@ final class SharedTerrainMapScreen extends GuiScreen {
 
     int mapWidth() { return width; }
     int mapHeight() { return height; }
+
+    private void updateDepositControls(){
+        boolean show=prospectMode!=0;
+        if(depositSearch!=null){depositSearch.setVisible(show);if(!show)depositSearch.setFocused(false);}
+        if(depletionButton!=null)depletionButton.visible=show;
+        if(neiButton!=null)neiButton.visible=show;
+        if(nearestButton!=null)nearestButton.visible=show;
+    }
 
     private String depositLabel() {
         switch (prospectMode) {
@@ -128,6 +151,15 @@ final class SharedTerrainMapScreen extends GuiScreen {
             prospectMode = (prospectMode + 1) & 3;
             prospecting.clear();
             button.displayString = depositLabel();
+            updateDepositControls();
+        }
+        if(button.id==7){hideDepleted=!hideDepleted;button.displayString=hideDepleted?"Active only":"All deposits";}
+        if(button.id==8){useNei=!useNei;button.displayString=useNei?"NEI: On":"NEI: Off";}
+        if(button.id==9&&dimension!=null&&mc.thePlayer!=null){
+            prospecting.filters(depositQuery,hideDepleted,useNei);
+            prospecting.visible(view,dimension.id(),prospectMode);
+            LegacyProspectingOverlay.Marker nearest=prospecting.nearest(mc.thePlayer.posX,mc.thePlayer.posZ);
+            if(nearest!=null)view.recenter(nearest.u(),nearest.v());
         }
         if (button.id == 1) mc.displayGuiScreen(new MinimapOptionsScreen(this));
         if (button.id == 3) {
@@ -147,6 +179,10 @@ final class SharedTerrainMapScreen extends GuiScreen {
 
     @Override
     protected void keyTyped(char character, int keyCode) {
+        if(depositSearch!=null&&prospectMode!=0&&depositSearch.isFocused()&&keyCode!=Keyboard.KEY_ESCAPE){
+            if(depositSearch.textboxKeyTyped(character,keyCode))depositQuery=depositSearch.getText();
+            return;
+        }
         if (ClientProxy.isMapKey(keyCode)) {
             if (!Keyboard.isRepeatEvent()) mc.displayGuiScreen(null);
             return;
@@ -194,6 +230,10 @@ final class SharedTerrainMapScreen extends GuiScreen {
             && x >= WAYPOINT_X && x < WAYPOINT_X + WAYPOINT_WIDTH && y >= LAYER_Y && y < LAYER_Y + BUTTON_HEIGHT;
         controls |= x >= BUTTON_X && x < BUTTON_X + BUTTON_WIDTH
             && y >= LAYER_Y + 24 && y < LAYER_Y + 24 + BUTTON_HEIGHT;
+        if(depositSearch!=null&&prospectMode!=0){
+            depositSearch.mouseClicked(x,y,button);
+            controls|=y>=LAYER_Y+48&&y<LAYER_Y+92&&x>=6&&x<306;
+        }
         if (button == 1 && !controls && isShiftKeyDown() && prospectMode != 0 && hoveredDeposit != null) {
             double dx=view.screenX(hoveredDeposit.u())-x,dy=view.screenY(hoveredDeposit.v())-y;
             if(dx*dx+dy*dy>49)return;
@@ -205,7 +245,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
                     name = name.substring(0, LegacyWaypointBook.MAX_NAME - 4);
                 try {
                     Point point = new Point((marker.fluid ? "[P] " : "[M] ") + name, marker.x,
-                        LegacyProspectingOverlay.REFERENCE_Y, marker.z, true);
+                        marker.y, marker.z, true);
                     mc.displayGuiScreen(new WaypointEditScreen(session, this, -1, point));
                 } catch (IllegalArgumentException invalid) {
                     // Unsupported names can still be viewed as a map-only marker.
@@ -263,12 +303,14 @@ final class SharedTerrainMapScreen extends GuiScreen {
             }
         }
         updateHeightControl();
+        if(depositSearch!=null&&prospectMode!=0){depositSearch.drawTextBox();if(depositQuery.isEmpty()&&!depositSearch.isFocused())drawString(fontRendererObj,"Search ore / fluid",10,LAYER_Y+54,0xFFAAAAAA);}
         super.drawScreen(mouseX, mouseY, partialTicks);
     }
 
     private void drawDeposits(int mouseX, int mouseY) {
         hoveredDeposit = null;
         if (!belongsTo(mc.theWorld) || dimension == null || prospectMode == 0) return;
+        prospecting.filters(depositQuery,hideDepleted,useNei);
         double closest = 49;
         for (LegacyProspectingOverlay.Marker marker : prospecting.visible(view, dimension.id(), prospectMode)) {
             double px = view.screenX(marker.u()), py = view.screenY(marker.v());
@@ -285,7 +327,15 @@ final class SharedTerrainMapScreen extends GuiScreen {
                 .append(" | Shift+right-click: waypoint").toString();
             text = fontRendererObj.trimStringToWidth(text, Math.max(0,width-8));
             int x = Math.max(3,Math.min(mouseX+9,width-fontRendererObj.getStringWidth(text)-3));
-            drawString(fontRendererObj,text,x,Math.max(2,mouseY+10),hoveredDeposit.color());
+            int y=Math.max(2,Math.min(height-44,mouseY+10));
+            drawRect(x-2,y-2,Math.min(width,x+fontRendererObj.getStringWidth(text)+3),y+12,0xDD151515);
+            drawString(fontRendererObj,text,x,y,hoveredDeposit.color());
+            String detail=fontRendererObj.trimStringToWidth(hoveredDeposit.details+" | X "+hoveredDeposit.x+" Z "+hoveredDeposit.z,Math.max(0,width-8));
+            drawString(fontRendererObj,detail,Math.min(x,Math.max(3,width-fontRendererObj.getStringWidth(detail)-3)),y+12,0xFFFFFFFF);
+            if(!hoveredDeposit.composition.isEmpty()){
+                String composition=fontRendererObj.trimStringToWidth(hoveredDeposit.composition,Math.max(0,width-8));
+                drawString(fontRendererObj,composition,Math.min(x,Math.max(3,width-fontRendererObj.getStringWidth(composition)-3)),y+24,0xFFDDDDDD);
+            }
         }
     }
 
@@ -319,6 +369,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     @Override
     public void updateScreen() {
         if (!belongsTo(mc.theWorld)) mc.displayGuiScreen(null);
+        else if(depositSearch!=null)depositSearch.updateCursorCounter();
     }
 
     @Override

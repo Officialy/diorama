@@ -295,3 +295,5 @@ approximate GPU results without an extra CPU pass. `/dioramaterrain status` repo
 GPU tiles awaiting canonical persistence. The scheduler only reserves a coverage worker when
 capture/preview work is pending, and periodic refinement can serve background terrain as well.
 VisualProspecting's filtered marker list is reused until viewport or source data changes.
+
+VisualProspecting supports local name/material text search, active-only filtering, nearest matching deposit navigation, material composition, ore generation height ranges and fluid production ranges. Optional NEI mode uses VisualProspecting's search pattern and item filter against known ore types; fluid labels use the pattern only. Ore waypoints use the midpoint of the configured generation range, not measured vein height; markers remain on reference Y=65. All data stays client-side.
