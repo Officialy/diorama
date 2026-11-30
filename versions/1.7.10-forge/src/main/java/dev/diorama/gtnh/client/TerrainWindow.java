@@ -31,6 +31,10 @@ final class TerrainWindow {
     private final ChunkCapture.Status[] statuses;
     private int discoveryCursor, ready, pending, missing;
     private int appearanceCooldown;
+    private final java.util.Map<Long,BitSet> seen;
+    private static final int SIGHT_RADIUS=12,SIGHT_SIDE=25,SIGHT_RAYS=1024,SEEN_CHUNKS=1024;
+    private int sightCursor,eyeX=Integer.MIN_VALUE,eyeY,eyeZ;
+    private int sightDelay;
 
     TerrainWindow(ClientCaptureLifecycle.Session session, int cx, int cz, BooleanSupplier accepts,
         @Nullable TerrainWindow from) {
@@ -45,6 +49,7 @@ final class TerrainWindow {
     TerrainWindow(ClientCaptureLifecycle.Session session, int cx, int cz, int radius, BooleanSupplier accepts,
         @Nullable TerrainWindow from, @Nullable BiConsumer<Integer, Integer> availabilityChanged) {
         this.availabilityChanged = availabilityChanged;
+        seen=from!=null&&from.session==session?from.seen:new java.util.HashMap<>();
         this.session = session;
         this.accepts = accepts;
         this.refresh = new TerrainPreviewRefresh(cx, cz, radius, System.nanoTime());
@@ -117,7 +122,53 @@ final class TerrainWindow {
 
     TerrainPreview.Work prepare(TileKey key) {
         requireCurrent();
+        if(key.isCave()&&TerrainPreview.caveFogEnabled())return TerrainPreview.prepareExtended(session.looks(),session.token(),key,inputs(key),seen);
         return TerrainPreview.prepareExtended(session.looks(), session.token(), key, inputs(key));
+    }
+
+    /** Owner-thread only; no remote/unloaded chunk requests, and only air permits a sight line to continue. */
+    void observeCaves(net.minecraft.client.Minecraft mc){
+        if(!TerrainPreview.caveFogEnabled()||mc.thePlayer==null||mc.theWorld==null)return;
+        double x=mc.thePlayer.posX,y=mc.thePlayer.posY+mc.thePlayer.getEyeHeight(),z=mc.thePlayer.posZ;
+        // EntityClientPlayerMP posY conventions vary across legacy code: use the bounding box floor.
+        y=mc.thePlayer.boundingBox.minY+mc.thePlayer.getEyeHeight();
+        int ox=(int)Math.floor(x),oy=(int)Math.floor(y),oz=(int)Math.floor(z);
+        if(ox!=eyeX||oy!=eyeY||oz!=eyeZ){eyeX=ox;eyeY=oy;eyeZ=oz;sightCursor=0;sightDelay=0;}
+        if(sightCursor>=SIGHT_RAYS){if(++sightDelay<20)return;sightCursor=0;sightDelay=0;}
+        byte[] cells=new byte[SIGHT_SIDE*SIGHT_SIDE*SIGHT_SIDE];
+        java.util.Set<Long> changed=new java.util.HashSet<>();
+        long start=System.nanoTime();
+        double ey=y;
+        for(int n=0;n<128&&sightCursor<SIGHT_RAYS;n++){
+            int i=sightCursor++;
+            double dy=1-2*(i+.5)/SIGHT_RAYS,angle=i*2.399963229728653;
+            double radial=Math.sqrt(Math.max(0,1-dy*dy));
+            TerrainPreview.sightRay(x,ey,z,Math.cos(angle)*radial,dy,Math.sin(angle)*radial,SIGHT_RADIUS,cell->{
+                if(cells[cell]!=0)return cells[cell]==1;
+                int bx=ox+cell%SIGHT_SIDE-SIGHT_RADIUS;
+                int bz=oz+cell/SIGHT_SIDE%SIGHT_SIDE-SIGHT_RADIUS;
+                int by=oy+cell/(SIGHT_SIDE*SIGHT_SIDE)-SIGHT_RADIUS;
+                if(by<0||by>=256||!hasSnapshot(bx>>4,bz>>4)||!mc.theWorld.getChunkProvider().chunkExists(bx>>4,bz>>4)){
+                    cells[cell]=2;return false;
+                }
+                net.minecraft.block.Block block=mc.theWorld.getBlock(bx,by,bz);
+                boolean open=block==net.minecraft.init.Blocks.air;
+                cells[cell]=(byte)(open?1:2);
+                long key=ChunkSnapshot.key(bx>>4,bz>>4);
+                BitSet bits=seen.get(key);
+                if(bits==null&&seen.size()<SEEN_CHUNKS){bits=new BitSet(65536);seen.put(key,bits);}
+                int index=(by<<8)|((bz&15)<<4)|(bx&15);
+                if(bits!=null&&!bits.get(index)){bits.set(index);changed.add(key);}
+                return open;
+            });
+            if(System.nanoTime()-start>=1_000_000L)break;
+        }
+        if(availabilityChanged!=null)for(long key:changed){
+            // ChunkSnapshot.key uses the low 32 bits for X and high 32 bits for Z? Decode via the actual slot.
+            for(int cz=(oz-SIGHT_RADIUS)>>4;cz<=(oz+SIGHT_RADIUS)>>4;cz++)
+                for(int cx=(ox-SIGHT_RADIUS)>>4;cx<=(ox+SIGHT_RADIUS)>>4;cx++)
+                    if(ChunkSnapshot.key(cx,cz)==key)availabilityChanged.accept(cx,cz);
+        }
     }
 
     private final java.util.Map<TileKey, ChunkSnapshot[]> inputCache = new java.util.HashMap<>();

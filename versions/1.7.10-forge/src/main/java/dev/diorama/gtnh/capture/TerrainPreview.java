@@ -32,6 +32,29 @@ public final class TerrainPreview {
 
     private TerrainPreview() {}
 
+    public static boolean caveFogEnabled(){return Boolean.getBoolean("diorama.caveFogOfWar");}
+
+    /** A conservative voxel DDA: callback is invoked only until the first opaque/unknown cell. */
+    public static void sightRay(double x,double y,double z,double dx,double dy,double dz,int radius,
+        java.util.function.IntPredicate visit){
+        int ox=(int)Math.floor(x),oy=(int)Math.floor(y),oz=(int)Math.floor(z);
+        int cx=ox,cy=oy,cz=oz,side=radius*2+1;
+        int sx=dx>0?1:-1,sy=dy>0?1:-1,sz=dz>0?1:-1;
+        double tx=dx==0?Double.POSITIVE_INFINITY:(dx>0?cx+1-x:x-cx)/Math.abs(dx);
+        double ty=dy==0?Double.POSITIVE_INFINITY:(dy>0?cy+1-y:y-cy)/Math.abs(dy);
+        double tz=dz==0?Double.POSITIVE_INFINITY:(dz>0?cz+1-z:z-cz)/Math.abs(dz);
+        double ax=dx==0?Double.POSITIVE_INFINITY:1/Math.abs(dx),ay=dy==0?Double.POSITIVE_INFINITY:1/Math.abs(dy),az=dz==0?Double.POSITIVE_INFINITY:1/Math.abs(dz);
+        for(int i=0;i<radius*4+1;i++){
+            int rx=cx-ox,ry=cy-oy,rz=cz-oz;
+            if(Math.abs(rx)>radius||Math.abs(ry)>radius||Math.abs(rz)>radius||rx*rx+ry*ry+rz*rz>radius*radius)return;
+            if(!visit.test(((ry+radius)*side+rz+radius)*side+rx+radius))return;
+            double nearest=Math.min(tx,Math.min(ty,tz));if(!Double.isFinite(nearest)||nearest>radius)return;
+            // Stop at exact edge/corner crossings instead of stepping diagonally past an occluder.
+            if(tx==nearest&&ty==nearest||tx==nearest&&tz==nearest||ty==nearest&&tz==nearest)return;
+            if(tx==nearest){cx+=sx;tx+=ax;}else if(ty==nearest){cy+=sy;ty+=ay;}else{cz+=sz;tz+=az;}
+        }
+    }
+
     /** Uses the current default north-facing projection; never changes global style or tile size. */
     public static TileKey keyFor(double x, double y, double z) {
         requireSupported();
@@ -55,6 +78,18 @@ public final class TerrainPreview {
     /** Full render-distance input: detached snapshot validation is deferred to the bake worker. */
     public static Work prepareExtended(PreparedBlockLooks looks, Object token, TileKey key, ChunkSnapshot[] snapshots) {
         return new Work(looks, token, key, Objects.requireNonNull(snapshots, "snapshots"), true);
+    }
+
+    public static Work prepareExtended(PreparedBlockLooks looks,Object token,TileKey key,ChunkSnapshot[] snapshots,
+        Map<Long,BitSet> seen) {
+        Work work=new Work(looks,token,key,Objects.requireNonNull(snapshots,"snapshots"),true);
+        if(!key.isCave())throw new IllegalArgumentException("Sight mask requires cave tile");
+        work.seen=new HashMap<>();
+        for(ChunkSnapshot snapshot:snapshots)if(snapshot!=null){
+            BitSet bits=seen.get(snapshot.key());
+            if(bits!=null)work.seen.put(snapshot.key(),(BitSet)bits.clone());
+        }
+        return work;
     }
 
     public static boolean supported() {
@@ -97,6 +132,7 @@ public final class TerrainPreview {
         private final ChunkSnapshot[] snapshots;
         private final Map<Long, ChunkSnapshot> byCoordinate = new HashMap<>();
         private final boolean extended;
+        private @Nullable Map<Long,BitSet> seen;
         private final boolean fastQuality;
         private final int count;
         private final int top;
@@ -407,7 +443,7 @@ public final class TerrainPreview {
 
         public int[] bakeHighResolution() {
             this.validateForBake();
-            int[] raster = TileBaker.bakeHighResolution(this.key, this, this.looks);
+            int[] raster = TileBaker.bakeHighResolution(this.key, this, this.looks,seen!=null);
             if (!this.stillCurrent()) throw new IllegalStateException("Stale high-resolution preview");
             return raster;
         }
@@ -420,7 +456,7 @@ public final class TerrainPreview {
         public int @Nullable [] bakeCoarse(int @Nullable [] history, int stride) {
             if (history != null) checkRaster(history);
             this.validateForBake();
-            int[] fresh = TileBaker.bakeCoarse(this.key, this, this.looks, stride);
+            int[] fresh = TileBaker.bakeCoarse(this.key, this, this.looks, stride,seen!=null);
             if (!this.stillCurrent()) throw new IllegalStateException("Preview projection/style changed while baking");
             return PreviewTileStore.retain(fresh, history);
         }
@@ -436,10 +472,8 @@ public final class TerrainPreview {
 
         private TileImage bake(@Nullable BitSet patches, boolean refined) {
             this.validateForBake();
-            // Cave keys take the canonical fixed cut path. There is no visited-voxel mask or
-            // artificial roof/lift here; missing chunks remain unknown to the baker.
-            TileImage image = refined ? TileBaker.bakeRefined(this.key, this, this.looks, patches)
-                : TileBaker.bake(this.key, this, this.looks, patches, false);
+            TileImage image = refined ? TileBaker.bakeRefined(this.key, this, this.looks, patches,seen!=null)
+                : TileBaker.bake(this.key, this, this.looks, patches, seen!=null);
             if (!this.stillCurrent()) throw new IllegalStateException("Preview projection/style changed while baking");
             return image;
         }
@@ -507,7 +541,10 @@ public final class TerrainPreview {
 
         @Override
         public boolean isSeen(int x, int y, int z) {
-            return true;
+            if(seen==null)return true;
+            if(y<0||y>=256)return false;
+            BitSet bits=seen.get(ChunkSnapshot.key(x>>4,z>>4));
+            return bits!=null&&bits.get((y<<8)|((z&15)<<4)|(x&15));
         }
     }
 }

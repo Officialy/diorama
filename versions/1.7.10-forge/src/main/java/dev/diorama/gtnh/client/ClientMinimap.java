@@ -412,6 +412,7 @@ public final class ClientMinimap {
             finishHighResolution(mc);
             if (!current(mc) || RenderBenchmark.active()) return;
             window.tick(options.captures, options.captureMs * 1_000_000L);
+            if(layer!=TileKey.SURFACE)window.observeCaves(mc);
             if (!current(mc)) return;
             io.drain(this::restore);
             flushWrites();
@@ -495,7 +496,8 @@ public final class ClientMinimap {
                 long revision = entry.revision;
                 TerrainPreview.Work work = window.prepare(selected);
                 if (!current(mc) || entry.revision != revision) return;
-                boolean coarse = options.progressive && !forceRefine && needsCoarse(entry);
+                boolean coarse = options.progressive && !forceRefine && needsCoarse(entry)
+                    && !(selected.isCave()&&TerrainPreview.caveFogEnabled());
                 // With several workers, leave one slot available for newly explored terrain.
                 if (reserveCoverage && !coarse && TerrainPreviewJob.workerLimit() > 1
                     && activeRefinements() >= TerrainPreviewJob.workerLimit() - 1) break;
@@ -583,6 +585,7 @@ public final class ClientMinimap {
     private @Nullable TileKey chooseCoarse(List<TileKey> wanted) {
         TileKey refresh = null;
         for (TileKey key : wanted) {
+            if(key.isCave()&&TerrainPreview.caveFogEnabled())continue;
             CachedTile entry = tiles.get(key);
             if (entry == null) {
                 if (history.containsKey(key) && !visibleKeys.contains(key)) continue;

@@ -18,6 +18,7 @@ public final class MapViewportControllerProbe {
     public static void main(String[] args) throws Exception {
         digest = MessageDigest.getInstance("SHA-256");
         checkCamera();
+        checkSight();
         require(MapViewportController.tightenRules(0,"§f§a§i§r§x§a§e§r§o")==1,"fair play restricts radar/caves");
         require(MapViewportController.tightenRules(1,"§n§o§m§i§n§i§m§a§p")==3,"no minimap adds restriction");
         require(MapViewportController.tightenRules(3,"§r§e§s§e§t§x§a§e§r§o")==3,"unverified chat cannot relax restrictions");
@@ -50,6 +51,16 @@ public final class MapViewportControllerProbe {
         require(raster[0]==0xFFFF0000,"negative detail tile ABGR to ARGB");
         require(raster[1]==0xFF0000FF&&raster[2]==0xFF0000FF,"unknown detail falls back to overview");
         require(MapViewportController.exportRaster(data,TileKey.SURFACE,-1,-2,0,-1,1,1)[0]==0,"missing export area stays transparent");
+    }
+
+    private static void checkSight(){
+        java.util.List<Integer> cells=new java.util.ArrayList<>();
+        dev.diorama.gtnh.capture.TerrainPreview.sightRay(.5,.5,.5,1,0,0,4,cell->{cells.add(cell);return cells.size()<3;});
+        int center=(4*9+4)*9+4;
+        require(cells.equals(List.of(center,center+1,center+2)),"sight stops at opaque cell");
+        cells.clear();
+        dev.diorama.gtnh.capture.TerrainPreview.sightRay(.5,.5,.5,-1,0,0,4,cell->{cells.add(cell);return true;});
+        require(cells.equals(List.of(center,center-1,center-2,center-3,center-4)),"sight has bounded negative coordinates");
     }
 
     private static void checkCamera() {

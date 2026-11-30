@@ -592,11 +592,15 @@ public final class TileBaker {
 	 * caller must not persist this approximate image as authoritative terrain.
 	 */
 	public static int[] bakeCoarse(TileKey key, ChunkSource source, Looks looks, int stride) {
+        return bakeCoarse(key,source,looks,stride,false);
+    }
+
+    public static int[] bakeCoarse(TileKey key,ChunkSource source,Looks looks,int stride,boolean fogOfWar){
 		int size = Projection.TILE_PIXELS;
 		if (stride < 2 || stride > 8 || size % stride != 0) {
 			throw new IllegalArgumentException("Invalid coarse pixel stride");
 		}
-		TileBaker baker = new TileBaker(key, source, looks, false, null);
+		TileBaker baker = new TileBaker(key, source, looks, fogOfWar, null);
 		int[] pixels = new int[size * size];
 		if (baker.startY <= baker.limitY) return pixels;
 		double unit = 1.0 / Projection.PIXELS_PER_UNIT;
@@ -618,16 +622,24 @@ public final class TileBaker {
 
 	/** Optional close-zoom raster: double spatial resolution, one ray per pixel, canonical lighting. */
 	public static int[] bakeHighResolution(TileKey key, ChunkSource source, Looks looks) {
+        return bakeHighResolution(key,source,looks,false);
+    }
+
+    public static int[] bakeHighResolution(TileKey key,ChunkSource source,Looks looks,boolean fogOfWar){
 		int size = Projection.TILE_PIXELS * 2;
 		int[] pixels = new int[size * size];
-		TileBaker baker = new TileBaker(key, source, looks, false, null);
+		TileBaker baker = new TileBaker(key, source, looks, fogOfWar, null);
 		baker.bakePixels(0, 0, size, size, pixels, null, null, null, 0.5 / Projection.PIXELS_PER_UNIT, true);
 		return pixels;
 	}
 
 	/** Full antialiasing independent of the global Fast quality setting. */
 	public static TileImage bakeRefined(TileKey key, ChunkSource source, Looks looks, @Nullable BitSet blocks) {
-		return bakeQuality(key, source, looks, blocks, false, null, null, null, null, true);
+		return bakeRefined(key,source,looks,blocks,false);
+    }
+
+    public static TileImage bakeRefined(TileKey key,ChunkSource source,Looks looks,@Nullable BitSet blocks,boolean fogOfWar){
+        return bakeQuality(key,source,looks,blocks,fogOfWar,null,null,null,null,true);
 	}
 
 	public static boolean fast() {
