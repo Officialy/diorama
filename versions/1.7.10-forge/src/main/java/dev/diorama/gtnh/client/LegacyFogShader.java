@@ -137,7 +137,7 @@ final class LegacyFogShader {
     private static int clamp(int n){return Math.max(0,Math.min(MASK-1,n));}
 
     private static void render(double u,double v,double unit,boolean cave){
-        if(!GLContext.getCapabilities().OpenGL21 || GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM)!=0
+        if(!LegacyGpuBaker.backendAvailable() || !GLContext.getCapabilities().OpenGL21 || GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM)!=0
             || GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING)!=0)return;
         int active=GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         GL13.glActiveTexture(GL13.GL_TEXTURE0);

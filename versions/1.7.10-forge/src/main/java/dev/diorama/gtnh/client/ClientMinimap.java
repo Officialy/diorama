@@ -344,6 +344,7 @@ public final class ClientMinimap {
             + (hud.options.progressive ? "progressive" : TileBaker.fast() ? "fast" : "full")
             + "; coarse previews: "
             + hud.coarseBakes
+            + "; backend: " + LegacyGpuBaker.backendStatus()
             + "; GPU preview: " + LegacyGpuBaker.stats()
             + "; GPU refinement: " + LegacyGpuVolume.stats()
             + "; GPU tiles pending canonical persistence: "
@@ -989,7 +990,7 @@ public final class ClientMinimap {
     }
 
     /** Explicit export: capture immutable tile references on the client thread; encode off-thread. */
-    static void exportMap(Minecraft mc, SharedTerrainMapScreen screen) {
+    static void exportMap(Minecraft mc, SharedTerrainMapScreen screen,int maxEdge,boolean overlays) {
         ClientMinimap owner=installed;
         if(!ClientProxy.mapAllowed(mc)||owner==null||!owner.current(mc)||!screen.belongsTo(mc.theWorld)||!EXPORTING.compareAndSet(false,true)) return;
         try {
@@ -1011,17 +1012,23 @@ public final class ClientMinimap {
                 if(item.getKey().layer()==layer&&view.clip(item.getKey())!=null&&confirmed!=null)
                     data.put(item.getKey(),confirmed);
             }
-            if(data.isEmpty()) {
+            PreviewTileStore disk=owner.persistent&&layer==TileKey.SURFACE?ClientPreviewStorage.forWorld(mc,mc.theWorld):null;
+            List<TileKey> diskKeys=disk==null?List.of():view.tiles(layer,view.preferredLod()).stream().map(MapViewportController.Tile::key)
+                .sorted(Comparator.comparingDouble(key->Math.hypot(key.minU()+key.units()*.5-view.centerU(),key.minV()+key.units()*.5-view.centerV())))
+                .limit(128).collect(java.util.stream.Collectors.toList());
+            List<LegacyWaypointBook.Point> pins=overlays?List.copyOf(ClientWaypoints.visibleBook(mc)):List.of();
+            if(data.isEmpty()&&disk==null) {
                 exportStatus="No confirmed map tiles in this viewport";
                 EXPORTING.set(false);
                 return;
             }
-            double scale=Math.min(Projection.PIXELS_PER_UNIT,2048.0/Math.max(u1-u0,v1-v0));
-            int w=Math.max(1,Math.min(2048,(int)Math.round((u1-u0)*scale)));
-            int h=Math.max(1,Math.min(2048,(int)Math.round((v1-v0)*scale)));
+            int cap=maxEdge==4096?4096:2048;
+            double scale=Math.min(Projection.PIXELS_PER_UNIT,cap/(Math.max(u1-u0,v1-v0)));
+            int w=Math.max(1,Math.min(cap,(int)Math.round((u1-u0)*scale)));
+            int h=Math.max(1,Math.min(cap,(int)Math.round((v1-v0)*scale)));
             Path directory=mc.mcDataDir.toPath().resolve("screenshots");
             exportStatus="Exporting map...";
-            Thread worker=new Thread(()->writeExport(data,layer,u0,v0,u1,v1,w,h,directory),"Diorama-map-export");
+            Thread worker=new Thread(()->writeExport(data,layer,u0,v0,u1,v1,w,h,directory,disk,diskKeys,pins,overlays),"Diorama-map-export");
             worker.setDaemon(true);
             worker.setPriority(Thread.MIN_PRIORITY+1);
             worker.start();
@@ -1033,12 +1040,21 @@ public final class ClientMinimap {
     }
 
     private static void writeExport(Map<TileKey,int[]> data,int layer,double u0,double v0,double u1,double v1,
-        int w,int h,Path directory) {
+        int w,int h,Path directory,@Nullable PreviewTileStore disk,List<TileKey> diskKeys,List<LegacyWaypointBook.Point> pins,boolean overlays) {
         Path temp=null;
         try {
+            if(disk!=null)for(TileKey key:diskKeys){
+                try {
+                    int[] saved=disk.read(key);
+                    int[] merged=PreviewTileStore.retain(saved,data.get(key));
+                    if(merged!=null)data.put(key,merged);
+                }catch(IOException|RuntimeException unavailable){LOG.debug("Export skipped unavailable tile {}",key);}
+            }
+            if(data.isEmpty()){exportStatus="No confirmed tiles in export area";return;}
             int[] argb=MapViewportController.exportRaster(data,layer,u0,v0,u1,v1,w,h);
             BufferedImage image=new BufferedImage(w,h,BufferedImage.TYPE_INT_ARGB);
             image.setRGB(0,0,w,h,argb,0,w);
+            if(overlays)drawExportOverlay(image,pins,u0,v0,u1,v1);
             Files.createDirectories(directory);
             temp=Files.createTempFile(directory,"diorama-map-",".tmp");
             if(!ImageIO.write(image,"png",temp.toFile()))throw new IOException("PNG writer unavailable");
@@ -1055,6 +1071,32 @@ public final class ClientMinimap {
             }
             EXPORTING.set(false);
         }
+    }
+
+    private static void drawExportOverlay(BufferedImage image,List<LegacyWaypointBook.Point> pins,
+        double u0,double v0,double u1,double v1){
+        java.awt.Graphics2D graphics=image.createGraphics();
+        try{
+            int width=image.getWidth(),height=image.getHeight();
+            graphics.setComposite(java.awt.AlphaComposite.DstOver);
+            graphics.setColor(new java.awt.Color(24,32,42));
+            graphics.fillRect(0,0,width,height);
+            graphics.setComposite(java.awt.AlphaComposite.SrcOver);
+            graphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+            graphics.setFont(new java.awt.Font("SansSerif",java.awt.Font.BOLD,Math.max(11,Math.min(24,width/100))));
+            for(LegacyWaypointBook.Point pin:pins){
+                if(!pin.enabled())continue;
+                double u=Projection.u(pin.x()+.5,pin.z()+.5),v=Projection.v(pin.x()+.5,pin.y(),pin.z()+.5);
+                int x=(int)Math.round((u-u0)*width/(u1-u0)),y=(int)Math.round((v-v0)*height/(v1-v0));
+                if(x<0||y<0||x>=width||y>=height)continue;
+                graphics.setColor(java.awt.Color.BLACK);graphics.fillOval(x-6,y-6,13,13);
+                graphics.setColor(new java.awt.Color(pin.markerColor()));graphics.fillOval(x-4,y-4,9,9);
+                String name=pin.label();int tx=Math.max(2,Math.min(x+8,width-graphics.getFontMetrics().stringWidth(name)-2));
+                int ty=Math.max(graphics.getFontMetrics().getAscent()+2,Math.min(y-6,height-2));
+                graphics.setColor(java.awt.Color.BLACK);graphics.drawString(name,tx+1,ty+1);
+                graphics.setColor(java.awt.Color.WHITE);graphics.drawString(name,tx,ty);
+            }
+        }finally{graphics.dispose();}
     }
 
     static void drawMap(Minecraft mc, SharedTerrainMapScreen screen) {

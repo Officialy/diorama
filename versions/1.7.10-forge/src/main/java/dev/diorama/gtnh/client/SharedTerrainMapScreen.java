@@ -32,7 +32,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     private boolean initialized, dragging;
     private @Nullable GuiButton followHeight;
     private int lastX, lastY;
-    private int prospectMode;
+    private int prospectMode,exportMode;
     private boolean hideDepleted,useNei;
     private String depositQuery="";
     private @Nullable GuiTextField depositSearch;
@@ -82,6 +82,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
         if (dimension != null && ClientProxy.radarAllowed() && LegacyProspectingOverlay.installed())
             buttonList.add(new GuiButton(5, WAYPOINT_X, LAYER_Y, WAYPOINT_WIDTH, BUTTON_HEIGHT, depositLabel()));
         buttonList.add(new GuiButton(6, BUTTON_X, LAYER_Y + 24, BUTTON_WIDTH, BUTTON_HEIGHT, "Export PNG"));
+        buttonList.add(new GuiButton(10,OPTIONS_X,LAYER_Y+24,184,BUTTON_HEIGHT,exportLabel()));
         depositSearch=null;
         if(dimension!=null&&ClientProxy.radarAllowed()&&LegacyProspectingOverlay.installed()){
             depositSearch=new GuiTextField(fontRendererObj,6,LAYER_Y+48,Math.max(60,Math.min(148,width-12)),20);
@@ -101,6 +102,8 @@ final class SharedTerrainMapScreen extends GuiScreen {
 
     int mapWidth() { return width; }
     int mapHeight() { return height; }
+
+    private String exportLabel(){return (exportMode>=2?"4K":"2K")+(exportMode%2==0?" / Transparent":" / Pins + background");}
 
     private void updateDepositControls(){
         boolean show=prospectMode!=0;
@@ -147,7 +150,8 @@ final class SharedTerrainMapScreen extends GuiScreen {
     protected void actionPerformed(GuiButton button) {
         if (!belongsTo(mc.theWorld)) return;
         if (button.id == 0) recenter();
-        if (button.id == 6) ClientMinimap.exportMap(mc,this);
+        if (button.id == 6) ClientMinimap.exportMap(mc,this,exportMode>=2?4096:2048,exportMode%2!=0);
+        if(button.id==10){exportMode=(exportMode+1)%4;button.displayString=exportLabel();}
         if (button.id == 5) {
             prospectMode = (prospectMode + 1) & 3;
             prospecting.clear();
@@ -229,7 +233,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
             && y < LAYER_Y + BUTTON_HEIGHT;
         controls |= dimension != null && LegacyProspectingOverlay.installed()
             && x >= WAYPOINT_X && x < WAYPOINT_X + WAYPOINT_WIDTH && y >= LAYER_Y && y < LAYER_Y + BUTTON_HEIGHT;
-        controls |= x >= BUTTON_X && x < BUTTON_X + BUTTON_WIDTH
+        controls |= x >= BUTTON_X && x < OPTIONS_X + 184
             && y >= LAYER_Y + 24 && y < LAYER_Y + 24 + BUTTON_HEIGHT;
         if(depositSearch!=null&&prospectMode!=0){
             depositSearch.mouseClicked(x,y,button);

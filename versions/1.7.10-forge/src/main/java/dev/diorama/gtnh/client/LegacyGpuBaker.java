@@ -36,6 +36,33 @@ final class LegacyGpuBaker {
     private static FloatBuffer columnStaging;
     private static ByteBuffer pixelStaging;
     private static volatile boolean failed;
+    private static volatile boolean backendAllowed=true;
+    private static volatile String backendStatus="not checked";
+    private static long nextBackendCheck;
+    private static java.lang.reflect.Method shaderPackCheck;
+    private static boolean shaderPackLookup;
+    private static long previousFrame;
+    private static int slowFrames,frameSequence;
+
+    static boolean backendAvailable(){return backendAllowed;}
+    static String backendStatus(){return backendStatus;}
+
+    /** Only render-thread checks: avoid expensive GL and optional API calls on bake workers. */
+    private static void checkBackend(){
+        long now=System.nanoTime();if(now-nextBackendCheck<0)return;nextBackendCheck=now+1_000_000_000L;
+        try{
+            if(!GLContext.getCapabilities().OpenGL21){backendAllowed=false;backendStatus="OpenGL 2.1 unavailable";return;}
+            if(GLContext.getCapabilities().OpenGL32&&(GL11.glGetInteger(org.lwjgl.opengl.GL32.GL_CONTEXT_PROFILE_MASK)
+                &org.lwjgl.opengl.GL32.GL_CONTEXT_COMPATIBILITY_PROFILE_BIT)==0){backendAllowed=false;backendStatus="core profile: CPU fallback";return;}
+            if(cpw.mods.fml.common.Loader.isModLoaded("angelica")&&!Boolean.getBoolean("diorama.forceAngelicaGpu")){
+                if(!shaderPackLookup){shaderPackLookup=true;try{
+                    shaderPackCheck=Class.forName("com.gtnewhorizons.angelica.api.shaders.ShaderPacks",false,LegacyGpuBaker.class.getClassLoader()).getMethod("isInUse");
+                }catch(ReflectiveOperationException unavailable){shaderPackCheck=null;}}
+                if(shaderPackCheck==null||Boolean.TRUE.equals(shaderPackCheck.invoke(null))){backendAllowed=false;backendStatus="Angelica shaderpack/API: CPU fallback";return;}
+            }
+            backendAllowed=true;backendStatus="compatible context";
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError unavailable){backendAllowed=false;backendStatus="GL/Angelica check failed: CPU fallback";}
+    }
     private static final String VERTEX = "#version 120\nvoid main(){gl_Position=gl_Vertex;}";
     private static final String FRAGMENT = "#version 120\n"
         + "uniform sampler2D columns; uniform vec2 pitch; uniform float offset;\n"
@@ -56,7 +83,7 @@ final class LegacyGpuBaker {
     }
 
     static int @Nullable [] preview(TerrainPreview.Work work, boolean enabled) {
-        if (!enabled || failed || work.key().isCave() || PENDING.get() != null) return null;
+        if (!enabled || !backendAllowed || failed || work.key().isCave() || PENDING.get() != null) return null;
         try {
             float[] columns = work.gpuColumns();
             double origin = work.key().minV() / Projection.sin();
@@ -96,9 +123,17 @@ final class LegacyGpuBaker {
     }
 
     static void frame() {
-        FutureTask<int[]> task = PENDING.getAndSet(null);
-        if (task != null && !task.isCancelled()) task.run();
-        LegacyGpuVolume.frame(task == null);
+        checkBackend();
+        long now=System.nanoTime();
+        if(previousFrame!=0&&now-previousFrame>50_000_000L)slowFrames=Math.min(8,slowFrames+1);
+        else slowFrames=Math.max(0,slowFrames-1);
+        previousFrame=now;frameSequence++;
+        FutureTask<int[]> task=PENDING.getAndSet(null);
+        if(task!=null&&!task.isCancelled()){
+            if(backendAllowed)task.run();else task.cancel(false);
+        }
+        boolean paced=slowFrames>=3&&!RenderBenchmark.active()&&(frameSequence&3)!=0;
+        LegacyGpuVolume.frame(backendAllowed&&task==null&&!paced);
     }
 
     static String stats() {

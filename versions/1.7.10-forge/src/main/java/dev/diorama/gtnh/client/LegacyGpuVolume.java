@@ -112,7 +112,7 @@ final class LegacyGpuVolume {
     }
 
     static int @Nullable [] refine(TerrainPreview.Work work, boolean enabled, boolean four) {
-        if (!enabled || failed || work.key().isCave() || !PREPARING.compareAndSet(false,true)) return null;
+        if (!enabled || !LegacyGpuBaker.backendAvailable() || failed || work.key().isCave() || !PREPARING.compareAndSet(false,true)) return null;
         try {
             short[] voxels = work.gpuVoxels();
             float[] palette = work.gpuPalette(), tints = work.gpuTints(), shapes = work.gpuShapes();

@@ -178,7 +178,7 @@ final class MapViewportController {
     /** Render detached ABGR tiles into a bounded ARGB PNG raster. Prefer detail over overview. */
     static int[] exportRaster(Map<TileKey, int[]> tiles, int layer, double u0, double v0,
         double u1, double v1, int width, int height) {
-        if (width < 1 || width > 2048 || height < 1 || height > 2048
+        if (width < 1 || width > 4096 || height < 1 || height > 4096
             || !Double.isFinite(u0) || !Double.isFinite(v0) || !Double.isFinite(u1) || !Double.isFinite(v1)
             || u1 <= u0 || v1 <= v0) throw new IllegalArgumentException("Invalid export area");
         int[] output = new int[width * height];
