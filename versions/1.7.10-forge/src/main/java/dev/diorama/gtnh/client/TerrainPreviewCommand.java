@@ -21,7 +21,7 @@ public final class TerrainPreviewCommand extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/dioramaterrain [status|missing|import-waypoints|world-label <label|off>]";
+        return "/dioramaterrain [status|missing|import-waypoints|import-jm6|world-label <label|auto|off>]";
     }
 
     @Override
@@ -45,6 +45,12 @@ public final class TerrainPreviewCommand extends CommandBase {
                 : session.importStaged(mc)));
             return;
         }
+        if(arguments.length==1&&"import-jm6".equals(arguments[0])){
+            Minecraft mc=Minecraft.getMinecraft();
+            ClientWaypoints session=ClientWaypoints.active(mc);
+            sender.addChatMessage(new ChatComponentText(session==null?"Waypoint book unavailable":session.importJourneyMap6(mc)));
+            return;
+        }
         if(arguments.length>=1&&"world-label".equals(arguments[0])) {
             String label=arguments.length==1?null:String.join(" ",java.util.Arrays.copyOfRange(arguments,1,arguments.length));
             sender.addChatMessage(new ChatComponentText(ClientPreviewStorage.remoteProfile(Minecraft.getMinecraft(),
@@ -52,7 +58,7 @@ public final class TerrainPreviewCommand extends CommandBase {
             return;
         }
         if (arguments.length != 0) {
-            sender.addChatMessage(new ChatComponentText("Usage: /dioramaterrain [status|missing|import-waypoints|world-label <label|off>]"));
+            sender.addChatMessage(new ChatComponentText("Usage: /dioramaterrain [status|missing|import-waypoints|import-jm6|world-label <label|auto|off>]"));
             return;
         }
         if(!ClientProxy.mapAllowed(Minecraft.getMinecraft()))sender.addChatMessage(new ChatComponentText(ClientProxy.rulesStatus()));

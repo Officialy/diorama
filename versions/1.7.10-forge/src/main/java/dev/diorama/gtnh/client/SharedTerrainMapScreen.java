@@ -26,6 +26,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     private static final int WAYPOINT_WIDTH = 72;
     private static final int LAYER_Y = BUTTON_Y + BUTTON_HEIGHT + 4;
     private final WorldClient world;
+    private final long storageGeneration=ClientPreviewStorage.generation();
     private final @Nullable ClientMapDimension dimension;
     private final MapViewportController view = new MapViewportController(0, 0, 4, 0.25, 16);
     private boolean initialized, dragging;
@@ -45,7 +46,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     }
 
     boolean belongsTo(WorldClient current) {
-        return initialized && ClientProxy.mapAllowed(net.minecraft.client.Minecraft.getMinecraft()) && current == world && java.util.Objects.equals(ClientMapDimension.of(current), dimension);
+        return initialized && storageGeneration==ClientPreviewStorage.generation() && ClientProxy.mapAllowed(net.minecraft.client.Minecraft.getMinecraft()) && current == world && java.util.Objects.equals(ClientMapDimension.of(current), dimension);
     }
 
     MapViewportController viewport() {

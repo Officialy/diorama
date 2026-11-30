@@ -263,6 +263,7 @@ public final class ClientProxy extends CommonProxy implements IResourceManagerRe
             return;
         }
         ClientPreviewStorage.clearDisconnected(minecraft);
+        ClientPreviewStorage.observeRemote(minecraft);
         ClientCaptureLifecycle.observeWorld();
         ClientWaypoints.observe(minecraft);
         finishBindingInput(minecraft);

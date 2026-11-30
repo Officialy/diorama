@@ -24,6 +24,7 @@ final class ClientWaypoints {
     private static @Nullable ClientWaypoints current;
     private final WorldClient world;
     private final int dimensionId;
+    private final long storageGeneration;
     private final @Nullable Path file;
     private long lock;
     private boolean unavailable;
@@ -34,6 +35,7 @@ final class ClientWaypoints {
         this.world = world;
         this.dimensionId = dimension.id();
         Path save = ClientPreviewStorage.savePath(mc, world);
+        this.storageGeneration=ClientPreviewStorage.generation();
         file = save == null ? null : save.resolve("diorama-waypoints-v1-" + dimension.suffix() + ".dat");
         if (file == null) {
             unavailable = mc.isIntegratedServerRunning();
@@ -101,7 +103,7 @@ final class ClientWaypoints {
     }
 
     boolean valid(Minecraft mc) {
-        if (current != this || mc.theWorld != world) return false;
+        if (current != this || mc.theWorld != world || storageGeneration!=ClientPreviewStorage.generation()) return false;
         ClientMapDimension dimension = ClientMapDimension.of(world);
         return dimension != null && dimension.id() == dimensionId;
     }
@@ -131,6 +133,37 @@ final class ClientWaypoints {
         } catch (IOException | RuntimeException failure) {
             LOG.warn("Waypoint import failed", failure);
             return "Waypoint import failed; check the import folder and log";
+        }
+    }
+
+    /** User-requested copy of currently available persistent JourneyMap 6 points. */
+    String importJourneyMap6(Minecraft mc) {
+        if(!valid(mc)||!writable())return "Waypoint book unavailable";
+        try {
+            Object api=ClientPreviewStorage.journeyMapApi();
+            if(api==null)return "JourneyMap 6 API unavailable (requires GTNH Navigator with JourneyMap 6)";
+            Class<?> type=Class.forName("journeymap.api.v2.common.waypoint.Waypoint",false,ClientWaypoints.class.getClassLoader());
+            java.util.Collection<?> source=(java.util.Collection<?>)ClientPreviewStorage.journeyMapApiType()
+                .getMethod("getAllWaypoints",int.class).invoke(api,dimensionId);
+            java.lang.reflect.Method name=type.getMethod("getName"),x=type.getMethod("getX"),y=type.getMethod("getY"),z=type.getMethod("getZ"),
+                enabled=type.getMethod("isEnabled"),persistent=type.getMethod("isPersistent"),dimensions=type.getMethod("getDimensions");
+            List<Point> imported=new java.util.ArrayList<>();
+            int examined=0;
+            for(Object point:source){
+                if(++examined>4096||imported.size()>=LegacyWaypointBook.MAX_POINTS)break;
+                if(!Boolean.TRUE.equals(persistent.invoke(point))
+                    ||!((java.util.Collection<?>)dimensions.invoke(point)).contains(Integer.toString(dimensionId)))continue;
+                try{
+                    imported.add(new Point((String)name.invoke(point),((Number)x.invoke(point)).intValue(),
+                        ((Number)y.invoke(point)).intValue(),((Number)z.invoke(point)).intValue(),Boolean.TRUE.equals(enabled.invoke(point))));
+                }catch(IllegalArgumentException invalid){/* Reject unsupported names and heights. */}
+            }
+            int before=points().size();
+            if(!change(mc,book->book.merge(imported)))return "JourneyMap import could not be saved";
+            return new StringBuilder("Imported ").append(points().size()-before).append(" JourneyMap 6 points").toString();
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError failure){
+            LOG.warn("JourneyMap 6 waypoint import unavailable",failure);
+            return "JourneyMap 6 import failed; see log";
         }
     }
 

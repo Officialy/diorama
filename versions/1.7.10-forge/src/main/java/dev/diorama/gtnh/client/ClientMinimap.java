@@ -74,6 +74,7 @@ public final class ClientMinimap {
     private int manualCut = TileKey.SURFACE;
     private int layer = TileKey.SURFACE;
     private @Nullable WorldClient world;
+    private long storageGeneration;
     private ClientCaptureLifecycle.@Nullable Session session;
     private @Nullable TerrainWindow window;
     private float[] sunTint, shadowTint;
@@ -317,7 +318,7 @@ public final class ClientMinimap {
 
     private boolean current(Minecraft mc) {
         ClientCaptureLifecycle.Session opened = session;
-        return opened != null && world == mc.theWorld
+        return opened != null && world == mc.theWorld && storageGeneration==ClientPreviewStorage.generation()
             && TerrainPreview.supported()
             && Arrays.equals(sunTint, MapStyle.DEFAULT.sunTint())
             && Arrays.equals(shadowTint, MapStyle.DEFAULT.shadowTint())
@@ -388,6 +389,7 @@ public final class ClientMinimap {
                 ClientCaptureLifecycle.Session opened = ClientCaptureLifecycle.openSession(TerrainWindow.CAPACITY);
                 if (opened == null || active != mc.theWorld) return;
                 world = active;
+                storageGeneration=ClientPreviewStorage.generation();
                 session = opened;
                 sunTint = MapStyle.DEFAULT.sunTint()
                     .clone();
