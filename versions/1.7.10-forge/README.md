@@ -297,3 +297,7 @@ capture/preview work is pending, and periodic refinement can serve background te
 VisualProspecting's filtered marker list is reused until viewport or source data changes.
 
 VisualProspecting supports local name/material text search, active-only filtering, nearest matching deposit navigation, material composition, ore generation height ranges and fluid production ranges. Optional NEI mode uses VisualProspecting's search pattern and item filter against known ore types; fluid labels use the pattern only. Ore waypoints use the midpoint of the configured generation range, not measured vein height; markers remain on reference Y=65. All data stays client-side.
+
+### Legacy server fair-play messages
+
+Exact Xaero `fairxaero` and `nominimap` formatting-code messages tighten restrictions until disconnect. Because Forge 1.7.10's chat event has no reliable system/player origin, embedded chat is ignored and reset/nether exceptions cannot relax a restriction mid-session. Fair play disables radar, deposit overlay and unrestricted cave slices (including roofed dimensions); no-minimap blocks map/HUD/world markers. This is deliberately more restrictive than upstream's observed-cave fog-of-war and does not yet implement server-side Diorama lock packets. User display settings are not overwritten.

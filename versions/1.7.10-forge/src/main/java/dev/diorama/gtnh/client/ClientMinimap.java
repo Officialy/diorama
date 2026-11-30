@@ -106,7 +106,7 @@ public final class ClientMinimap {
     /** Freeze a bounded, representative surface workload without loading any new chunks. */
     static List<TerrainPreview.Work> benchmarkInputs(Minecraft mc) {
         ClientMinimap owner = installed;
-        if (owner == null || owner.window == null || !owner.current(mc) || mc.thePlayer == null)
+        if (!ClientProxy.mapAllowed(mc) || owner == null || owner.window == null || !owner.current(mc) || mc.thePlayer == null)
             return List.of();
         ClientMapDimension dimension = ClientMapDimension.of(mc.theWorld);
         if (dimension == null || !dimension.surfaceTerrain()) return List.of();
@@ -166,7 +166,7 @@ public final class ClientMinimap {
     static void toggleLayer(Minecraft mc) {
         ClientMinimap hud = installed;
         ClientMapDimension dimension = ClientMapDimension.of(mc.theWorld);
-        if (hud != null && dimension != null && dimension.surfaceTerrain()) {
+        if (hud != null && dimension != null && dimension.surfaceTerrain() && ClientProxy.caveAllowed()) {
             hud.observeLayer(mc);
             hud.manualCave = !hud.manualCave;
             hud.manualCut = TileKey.SURFACE;
@@ -203,7 +203,7 @@ public final class ClientMinimap {
         ClientMapDimension dimension = ClientMapDimension.of(mc.theWorld);
         EntityClientPlayerMP player = mc.thePlayer;
         int next = TileKey.SURFACE;
-        if (player != null && dimension != null && (!dimension.surfaceTerrain() || manualCave)) {
+        if (player != null && dimension != null && ClientProxy.caveAllowed() && (!dimension.surfaceTerrain() || manualCave)) {
             double feet = player.boundingBox.minY;
             if (manualCut != TileKey.SURFACE) next = manualCut;
             else if (feet >= 0 && feet < 256) next = MinimapViewport.caveLayer(MathHelper.floor_double(feet), layer);
@@ -306,7 +306,7 @@ public final class ClientMinimap {
     }
 
     private boolean canShow(Minecraft mc) {
-        return options.visible && !mc.gameSettings.hideGUI
+        return ClientProxy.mapAllowed(mc) && options.visible && !mc.gameSettings.hideGUI
             && !mc.gameSettings.showDebugInfo
             && (mc.currentScreen == null || mc.currentScreen instanceof GuiChat);
     }
@@ -367,6 +367,7 @@ public final class ClientMinimap {
         updating = true;
         try {
             if (world != null && !current(mc)) reset();
+            if(!ClientProxy.mapAllowed(mc)){if(world!=null)reset();return;}
             observeLayer(mc);
             if (retryTicks > 0) {
                 retryTicks--;
@@ -985,7 +986,7 @@ public final class ClientMinimap {
     /** Explicit export: capture immutable tile references on the client thread; encode off-thread. */
     static void exportMap(Minecraft mc, SharedTerrainMapScreen screen) {
         ClientMinimap owner=installed;
-        if(owner==null||!owner.current(mc)||!screen.belongsTo(mc.theWorld)||!EXPORTING.compareAndSet(false,true)) return;
+        if(!ClientProxy.mapAllowed(mc)||owner==null||!owner.current(mc)||!screen.belongsTo(mc.theWorld)||!EXPORTING.compareAndSet(false,true)) return;
         try {
             MapViewportController view=screen.viewport();
             double u0=view.projectedU(0),v0=view.projectedV(0),u1=view.projectedU(screen.width),v1=view.projectedV(screen.height);
@@ -1057,7 +1058,7 @@ public final class ClientMinimap {
     }
 
     private void drawSharedMap(Minecraft mc, SharedTerrainMapScreen screen) {
-        if (drawing != null || !screen.belongsTo(mc.theWorld) || !current(mc)) return;
+        if (!ClientProxy.mapAllowed(mc) || drawing != null || !screen.belongsTo(mc.theWorld) || !current(mc)) return;
         ClientCaptureLifecycle.Session shown = session;
         MapViewportController view = screen.viewport();
         int drawnLayer = layer;

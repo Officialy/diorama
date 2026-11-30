@@ -10,6 +10,14 @@ import dev.diorama.bake.TileKey;
 /** Shared map camera and tile geometry, in projected map units and GUI pixels. */
 final class MapViewportController {
 
+    // Exact legacy Xaero control messages only. 1.7.10 cannot authenticate the origin of chat.
+    // An incoming message may tighten restrictions, never relax them.
+    static int tightenRules(int previous,String message) {
+        if("§f§a§i§r§x§a§e§r§o".equals(message))return previous|1;
+        if("§n§o§m§i§n§i§m§a§p".equals(message))return previous|2;
+        return previous;
+    }
+
     private static final double WHEEL_FACTOR = 1.25;
     // Match the detailed zoom cutoff in the modern MapViewport, in GUI pixels per unit.
     private static final double DETAILED_ZOOM = 0.5;

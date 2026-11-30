@@ -18,6 +18,10 @@ public final class MapViewportControllerProbe {
     public static void main(String[] args) throws Exception {
         digest = MessageDigest.getInstance("SHA-256");
         checkCamera();
+        require(MapViewportController.tightenRules(0,"§f§a§i§r§x§a§e§r§o")==1,"fair play restricts radar/caves");
+        require(MapViewportController.tightenRules(1,"§n§o§m§i§n§i§m§a§p")==3,"no minimap adds restriction");
+        require(MapViewportController.tightenRules(3,"§r§e§s§e§t§x§a§e§r§o")==3,"unverified chat cannot relax restrictions");
+        require(MapViewportController.tightenRules(0,"<player> §f§a§i§r§x§a§e§r§o")==0,"embedded chat code ignored");
         checkClipping();
         checkOverview();
         checkExport();

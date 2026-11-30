@@ -45,7 +45,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     }
 
     boolean belongsTo(WorldClient current) {
-        return initialized && current == world && java.util.Objects.equals(ClientMapDimension.of(current), dimension);
+        return initialized && ClientProxy.mapAllowed(net.minecraft.client.Minecraft.getMinecraft()) && current == world && java.util.Objects.equals(ClientMapDimension.of(current), dimension);
     }
 
     MapViewportController viewport() {
@@ -63,7 +63,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
             buttonList.add(
                 new GuiButton(2, WAYPOINT_X, BUTTON_Y, WAYPOINT_WIDTH, BUTTON_HEIGHT, WaypointEditScreen.text("list")));
         }
-        if (dimension != null && dimension.surfaceTerrain()) {
+        if (dimension != null && dimension.surfaceTerrain() && ClientProxy.caveAllowed()) {
             buttonList.add(new GuiButton(3, BUTTON_X, LAYER_Y, BUTTON_WIDTH, BUTTON_HEIGHT, nextLayerLabel()));
         }
         followHeight = null;
@@ -78,11 +78,11 @@ final class SharedTerrainMapScreen extends GuiScreen {
             buttonList.add(followHeight);
             updateHeightControl();
         }
-        if (dimension != null && LegacyProspectingOverlay.installed())
+        if (dimension != null && ClientProxy.radarAllowed() && LegacyProspectingOverlay.installed())
             buttonList.add(new GuiButton(5, WAYPOINT_X, LAYER_Y, WAYPOINT_WIDTH, BUTTON_HEIGHT, depositLabel()));
         buttonList.add(new GuiButton(6, BUTTON_X, LAYER_Y + 24, BUTTON_WIDTH, BUTTON_HEIGHT, "Export PNG"));
         depositSearch=null;
-        if(dimension!=null&&LegacyProspectingOverlay.installed()){
+        if(dimension!=null&&ClientProxy.radarAllowed()&&LegacyProspectingOverlay.installed()){
             depositSearch=new GuiTextField(fontRendererObj,6,LAYER_Y+48,Math.max(60,Math.min(148,width-12)),20);
             depositSearch.setMaxStringLength(80);depositSearch.setText(depositQuery);
             depletionButton=new GuiButton(7,6,LAYER_Y+72,100,20,hideDepleted?"Active only":"All deposits");
@@ -309,7 +309,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
 
     private void drawDeposits(int mouseX, int mouseY) {
         hoveredDeposit = null;
-        if (!belongsTo(mc.theWorld) || dimension == null || prospectMode == 0) return;
+        if (!belongsTo(mc.theWorld) || !ClientProxy.radarAllowed() || dimension == null || prospectMode == 0) return;
         prospecting.filters(depositQuery,hideDepleted,useNei);
         double closest = 49;
         for (LegacyProspectingOverlay.Marker marker : prospecting.visible(view, dimension.id(), prospectMode)) {

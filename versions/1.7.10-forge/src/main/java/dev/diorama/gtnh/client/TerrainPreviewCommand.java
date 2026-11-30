@@ -31,6 +31,7 @@ public final class TerrainPreviewCommand extends CommandBase {
 
     @Override
     public void processCommand(ICommandSender sender, String[] arguments) {
+        if (arguments.length == 1 && "status".equals(arguments[0])) sender.addChatMessage(new ChatComponentText(ClientProxy.rulesStatus()));
         if (arguments.length == 1 && ("status".equals(arguments[0]) || "missing".equals(arguments[0]))) {
             for (String line : ClientCaptureLifecycle.diagnostics("missing".equals(arguments[0]))) {
                 sender.addChatMessage(new ChatComponentText(line));
@@ -54,6 +55,7 @@ public final class TerrainPreviewCommand extends CommandBase {
             sender.addChatMessage(new ChatComponentText("Usage: /dioramaterrain [status|missing|import-waypoints|world-label <label|off>]"));
             return;
         }
-        owner.requestTerrainPreview();
+        if(!ClientProxy.mapAllowed(Minecraft.getMinecraft()))sender.addChatMessage(new ChatComponentText(ClientProxy.rulesStatus()));
+        else owner.requestTerrainPreview();
     }
 }

@@ -65,7 +65,7 @@ final class ClientWaypoints {
             if (mc.isIntegratedServerRunning() && mc.getIntegratedServer() == null) return;
             current = new ClientWaypoints(mc, mc.theWorld, dimension);
         }
-        if (current != null) current.observeDeath(mc);
+        if (current != null && ClientProxy.mapAllowed(mc)) current.observeDeath(mc);
     }
 
     private void observeDeath(Minecraft mc) {
@@ -97,7 +97,7 @@ final class ClientWaypoints {
 
     static List<Point> visibleBook(Minecraft mc) {
         ClientWaypoints session = active(mc);
-        return session == null ? List.of() : session.points();
+        return session == null || !ClientProxy.mapAllowed(mc) ? List.of() : session.points();
     }
 
     boolean valid(Minecraft mc) {

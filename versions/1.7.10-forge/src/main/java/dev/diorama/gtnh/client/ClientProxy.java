@@ -13,6 +13,8 @@ import net.minecraft.client.resources.IResourceManagerReloadListener;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraftforge.client.ClientCommandHandler;
 import net.minecraftforge.client.event.GuiOpenEvent;
+import net.minecraftforge.client.event.ClientChatReceivedEvent;
+import cpw.mods.fml.common.network.FMLNetworkEvent;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.world.WorldEvent;
@@ -48,6 +50,27 @@ public final class ClientProxy extends CommonProxy implements IResourceManagerRe
         "key.diorama.waypoint_list",
         Keyboard.KEY_U,
         KEY_CATEGORY);
+
+    private static volatile int serverRules;
+    static boolean radarAllowed(){return (serverRules&3)==0;}
+    static boolean caveAllowed(){return (serverRules&3)==0;}
+    static boolean mapAllowed(Minecraft mc){
+        if((serverRules&2)!=0)return false;
+        ClientMapDimension dimension=ClientMapDimension.of(mc.theWorld);
+        return dimension==null||dimension.surfaceTerrain()||caveAllowed();
+    }
+    static String rulesStatus(){
+        return (serverRules&2)!=0?"Server minimap disabled":(serverRules&1)!=0?"Server fair play: radar and cave maps disabled":"No received legacy map restrictions";
+    }
+
+    @SubscribeEvent(priority=EventPriority.HIGHEST,receiveCanceled=true)
+    public void onServerChat(ClientChatReceivedEvent event){
+        if(event.message==null)return;
+        serverRules=MapViewportController.tightenRules(serverRules,event.message.getUnformattedText());
+    }
+
+    @SubscribeEvent
+    public void onServerDisconnected(FMLNetworkEvent.ClientDisconnectionFromServerEvent event){serverRules=0;}
 
     private volatile int resourceGeneration;
     private WorldClient inputWorld;
@@ -86,7 +109,7 @@ public final class ClientProxy extends CommonProxy implements IResourceManagerRe
         if (!minecraft.func_152345_ab()) throw new IllegalStateException("Terrain command requires client thread");
         terrainChat = null;
         terrainWorld = null;
-        if (minecraft.theWorld == null) return;
+        if (minecraft.theWorld == null || !mapAllowed(minecraft)) return;
         if (minecraft.currentScreen instanceof GuiChat chat) {
             terrainChat = chat;
             terrainWorld = minecraft.theWorld;
@@ -151,7 +174,7 @@ public final class ClientProxy extends CommonProxy implements IResourceManagerRe
         terrainWorld = null;
         if (!event.isCanceled() && event.gui == null
             && minecraft.currentScreen == originating
-            && minecraft.theWorld == originatingWorld) {
+            && minecraft.theWorld == originatingWorld && mapAllowed(minecraft)) {
             event.gui = new SharedTerrainMapScreen(originatingWorld);
         }
     }
@@ -168,7 +191,7 @@ public final class ClientProxy extends CommonProxy implements IResourceManagerRe
         Minecraft mc = Minecraft.getMinecraft();
         Entity viewer = mc.renderViewEntity;
         if (viewer == null || mc.theWorld == null || mc.gameSettings.hideGUI || mc.currentScreen != null
-            || !ClientMinimap.options().worldWaypoints) return;
+            || !ClientMinimap.options().worldWaypoints || !mapAllowed(mc)) return;
         var points = ClientWaypoints.visibleBook(mc);
         if (points.isEmpty()) return;
         double cameraX = RenderManager.renderPosX, cameraY = RenderManager.renderPosY, cameraZ = RenderManager.renderPosZ;
@@ -266,6 +289,10 @@ public final class ClientProxy extends CommonProxy implements IResourceManagerRe
         boolean accepted = acceptsInput(minecraft);
         inputWorld = null;
         if (!accepted) return;
+        if (!mapAllowed(minecraft)) {
+            if(openMap||toggleMinimap||newWaypoint||waypointList)minecraft.thePlayer.addChatMessage(new net.minecraft.util.ChatComponentText(rulesStatus()));
+            return;
+        }
         if (toggleMinimap) ClientMinimap.toggle();
         if (requestedWorld != null) return;
         if (openMap) minecraft.displayGuiScreen(new SharedTerrainMapScreen(minecraft.theWorld));

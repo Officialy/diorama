@@ -86,7 +86,7 @@ final class LegacyMinimapDraw {
         if (!valid.getAsBoolean()) return false;
         OpenGlHelper.setActiveTexture(OpenGlHelper.defaultTexUnit);
         GL11.glDisable(GL11.GL_TEXTURE_2D);
-        if (size >= 8 && ClientMinimap.options().radar) drawRadar(mc, mesh, viewport, bounds);
+        if (size >= 8 && ClientProxy.radarAllowed() && ClientMinimap.options().radar) drawRadar(mc, mesh, viewport, bounds);
         if (size >= 8 && !points.isEmpty()) {
             drawWaypoints(mesh, viewport, bounds, points, mc.thePlayer.posX, mc.thePlayer.posZ);
         }
