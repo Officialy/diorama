@@ -68,7 +68,7 @@ final class LegacyFogShader {
     private LegacyFogShader() {}
 
     static void begin(double x,double y,double w,double h) {
-        collecting = !failed && ClientMinimap.options().fog && ClientMinimap.options().volumetricFog
+        collecting = !failed && LegacyGpuBaker.backendAvailable() && ClientMinimap.options().fog && ClientMinimap.options().volumetricFog
             && w>0 && h>0;
         if (!collecting) return;
         left=x;top=y;width=w;height=h;

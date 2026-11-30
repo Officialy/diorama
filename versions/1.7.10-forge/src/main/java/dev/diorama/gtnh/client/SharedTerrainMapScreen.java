@@ -106,7 +106,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     private String exportLabel(){return (exportMode>=2?"4K":"2K")+(exportMode%2==0?" / Transparent":" / Pins + background");}
 
     private void updateDepositControls(){
-        boolean show=prospectMode!=0;
+        boolean show=prospectMode!=0 && ClientProxy.radarAllowed();
         if(depositSearch!=null){depositSearch.setVisible(show);if(!show)depositSearch.setFocused(false);}
         if(depletionButton!=null)depletionButton.visible=show;
         if(neiButton!=null)neiButton.visible=show;
@@ -149,6 +149,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     @Override
     protected void actionPerformed(GuiButton button) {
         if (!belongsTo(mc.theWorld)) return;
+        if (!ClientProxy.radarAllowed() && (button.id == 5 || button.id == 7 || button.id == 8 || button.id == 9)) return;
         if (button.id == 0) recenter();
         if (button.id == 6) ClientMinimap.exportMap(mc,this,exportMode>=2?4096:2048,exportMode%2!=0);
         if(button.id==10){exportMode=(exportMode+1)%4;button.displayString=exportLabel();}
@@ -239,7 +240,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
             depositSearch.mouseClicked(x,y,button);
             controls|=y>=LAYER_Y+48&&y<LAYER_Y+92&&x>=6&&x<306;
         }
-        if (button == 1 && !controls && isShiftKeyDown() && prospectMode != 0 && hoveredDeposit != null) {
+        if (button == 1 && !controls && ClientProxy.radarAllowed() && isShiftKeyDown() && prospectMode != 0 && hoveredDeposit != null) {
             double dx=view.screenX(hoveredDeposit.u())-x,dy=view.screenY(hoveredDeposit.v())-y;
             if(dx*dx+dy*dy>49)return;
             ClientWaypoints session = ClientWaypoints.active(mc);
@@ -313,6 +314,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     }
 
     private void drawDeposits(int mouseX, int mouseY) {
+        if (!ClientProxy.radarAllowed()) updateDepositControls();
         hoveredDeposit = null;
         if (!belongsTo(mc.theWorld) || !ClientProxy.radarAllowed() || dimension == null || prospectMode == 0) return;
         prospecting.filters(depositQuery,hideDepleted,useNei);

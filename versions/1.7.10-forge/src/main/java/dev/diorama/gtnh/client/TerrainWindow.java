@@ -130,8 +130,6 @@ final class TerrainWindow {
     void observeCaves(net.minecraft.client.Minecraft mc){
         if(!TerrainPreview.caveFogEnabled()||mc.thePlayer==null||mc.theWorld==null)return;
         double x=mc.thePlayer.posX,y=mc.thePlayer.posY+mc.thePlayer.getEyeHeight(),z=mc.thePlayer.posZ;
-        // EntityClientPlayerMP posY conventions vary across legacy code: use the bounding box floor.
-        y=mc.thePlayer.boundingBox.minY+mc.thePlayer.getEyeHeight();
         int ox=(int)Math.floor(x),oy=(int)Math.floor(y),oz=(int)Math.floor(z);
         if(ox!=eyeX||oy!=eyeY||oz!=eyeZ){eyeX=ox;eyeY=oy;eyeZ=oz;sightCursor=0;sightDelay=0;}
         if(sightCursor>=SIGHT_RAYS){if(++sightDelay<20)return;sightCursor=0;sightDelay=0;}

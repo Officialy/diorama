@@ -307,7 +307,7 @@ public final class ClientMinimap {
     }
 
     private boolean canShow(Minecraft mc) {
-        return ClientProxy.mapAllowed(mc) && options.visible && !mc.gameSettings.hideGUI
+        return ClientProxy.mapAllowed(mc) && (layer == TileKey.SURFACE || ClientProxy.caveAllowed()) && options.visible && !mc.gameSettings.hideGUI
             && !mc.gameSettings.showDebugInfo
             && (mc.currentScreen == null || mc.currentScreen instanceof GuiChat);
     }
@@ -993,7 +993,7 @@ public final class ClientMinimap {
     /** Explicit export: capture immutable tile references on the client thread; encode off-thread. */
     static void exportMap(Minecraft mc, SharedTerrainMapScreen screen,int maxEdge,boolean overlays) {
         ClientMinimap owner=installed;
-        if(!ClientProxy.mapAllowed(mc)||owner==null||!owner.current(mc)||!screen.belongsTo(mc.theWorld)||!EXPORTING.compareAndSet(false,true)) return;
+        if(!ClientProxy.mapAllowed(mc)||owner==null||(owner.layer!=TileKey.SURFACE&&!ClientProxy.caveAllowed())||!owner.current(mc)||!screen.belongsTo(mc.theWorld)||!EXPORTING.compareAndSet(false,true)) return;
         try {
             MapViewportController view=screen.viewport();
             double u0=view.projectedU(0),v0=view.projectedV(0),u1=view.projectedU(screen.width),v1=view.projectedV(screen.height);
@@ -1107,7 +1107,7 @@ public final class ClientMinimap {
     }
 
     private void drawSharedMap(Minecraft mc, SharedTerrainMapScreen screen) {
-        if (!ClientProxy.mapAllowed(mc) || drawing != null || !screen.belongsTo(mc.theWorld) || !current(mc)) return;
+        if (!ClientProxy.mapAllowed(mc) || (layer != TileKey.SURFACE && !ClientProxy.caveAllowed()) || drawing != null || !screen.belongsTo(mc.theWorld) || !current(mc)) return;
         ClientCaptureLifecycle.Session shown = session;
         MapViewportController view = screen.viewport();
         int drawnLayer = layer;
