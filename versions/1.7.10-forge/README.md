@@ -301,3 +301,7 @@ VisualProspecting supports local name/material text search, active-only filterin
 ### Legacy server fair-play messages
 
 Exact Xaero `fairxaero` and `nominimap` formatting-code messages tighten restrictions until disconnect. Because Forge 1.7.10's chat event has no reliable system/player origin, embedded chat is ignored and reset/nether exceptions cannot relax a restriction mid-session. Fair play disables radar, deposit overlay and unrestricted cave slices (including roofed dimensions); no-minimap blocks map/HUD/world markers. This is deliberately more restrictive than upstream's observed-cave fog-of-war and does not yet implement server-side Diorama lock packets. User display settings are not overwritten.
+
+### GPU allocation and lighting refinement
+
+The voxel renderer reuses five textures and a framebuffer, using subimage uploads and 32-block depth buckets instead of allocating and deleting every tile. Preview native staging buffers are reused; status reports voxel upload MiB and allocation count. The GL resources are bounded to one renderer set. Default GPU depth lighting uses bounded directional occluder samples (24 steps), overhead samples and warm/cool tint/height shading; `-Ddiorama.gpuDepthLighting=false` selects the previous cheaper shader. This is not canonical shadow, AO, water or sky-visibility parity; sampling can miss thin geometry and cross-tile occluders. CPU remains the persistence authority.

@@ -41,11 +41,25 @@ final class LegacyGpuVolume {
     private static ByteBuffer readStaging;
     private static ShortBuffer voxelStaging;
     private static FloatBuffer floatStaging;
+    private static final int[] cachedTextures=new int[5],allocatedHeights=new int[5];
+    private static int cachedFbo, allocatedDepth;
+    private static final AtomicLong UPLOAD_BYTES=new AtomicLong(), ALLOCATIONS=new AtomicLong();
     private static final String VERTEX = "#version 130\nvoid main(){gl_Position=gl_Vertex;}";
     private static final String FRAGMENT = "#version 130\n"
         + "uniform usampler3D voxels; uniform sampler2D palette; uniform sampler2D tints; uniform sampler2D shapes;"
         + "uniform float top; uniform float offset; uniform vec2 pitch; uniform int samples; out vec4 outColor;"
         + "vec4 pal(int id,int plane){return texelFetch(palette,ivec2(id%256,id/256+plane*128),0);}"
+        + "uniform int depthLighting;"
+        + "bool opaqueAt(vec3 p,ivec3 origin){ivec3 c=ivec3(floor(p));"
+        + "if(all(equal(c,origin)))return false;"
+        + "if(c.x<0||c.x>=128||c.y<0||c.y>=400||c.z<0||c.z>=int(top))return false;"
+        + "int id=int(texelFetch(voxels,c,0).r);if(id<=0||id>=32768)return false;"
+        + "return int(pal(id,1).a+0.5)==1&&pal(id,5).r<0.5;}"
+        + "float sunlight(vec3 p,ivec3 cell){vec3 d=vec3(-0.878,0.479,0.7813);"
+        + "for(int i=1;i<=24;i++){if(opaqueAt(p+d*float(i),cell))return 0.0;}return 1.0;}"
+        + "float skylight(vec3 p,ivec3 cell){float blocked=0.0;"
+        + "for(int i=1;i<=8;i++){if(opaqueAt(p+vec3(0,0,float(i)*2.0),cell)){blocked=1.0;break;}}"
+        + "return 1.0-0.55*blocked;}"
         + "vec4 ray(vec2 screen){float x=screen.x*0.25;float v=screen.y*0.25;"
         + "float y=top-0.0002;float k=pitch.y/pitch.x;float z=offset+(v+y*pitch.y)/pitch.x;"
         + "float trans=1.0;vec3 sum=vec3(0);bool topFace=true;"
@@ -72,7 +86,14 @@ final class LegacyGpuVolume {
         + "vec3 tintBase=pal(id,face?1:3).rgb;"
         + "vec3 col=mix(plain.rgb,tintBase*tintColor,plain.a);"
         + "float light=max(face?0.95:0.68,extra.g/15.0);"
-        + "col=clamp(col*light,0.0,1.0);"
+        + "if(depthLighting!=0){float entry=shape>0?best:0.0;"
+        + "vec3 p=vec3(x,z-entry*k,y-entry)+vec3(0,0,0.015);"
+        + "float sun=sunlight(p,c),sky=skylight(p,c);"
+        + "vec3 lit=vec3(0.74,0.86,1.18)*0.34*sky+vec3(1.14,1.0,0.8)*0.62*sun*(face?1.0:0.48);"
+        + "lit*=1.0+0.22*clamp((p.z-64.0)/64.0,-1.0,1.0);"
+        + "lit=max(lit,vec3(extra.g>0.0?0.35+extra.g/15.0*0.85:0.0));"
+        + "col=clamp(col*sqrt(max(lit,vec3(0.0))),0.0,1.0);}"
+        + "else col=clamp(col*light,0.0,1.0);"
         + "float opacity=kind==2?0.42:kind==4?0.22:kind==5?0.50:1.0;"
         + "sum+=col*opacity*trans;trans*=1.0-opacity;"
         + "if(trans<0.015)return vec4(sum/max(1.0-trans,0.001),1.0-trans);}}"
@@ -135,7 +156,8 @@ final class LegacyGpuVolume {
 
     static String stats() {
         return new StringBuilder(ClientMinimap.options().gpuRefine ? "enabled" : "off").append(", completed=").append(COMPLETED.get())
-            .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed).toString();
+            .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed)
+            .append(", uploaded MiB=").append(UPLOAD_BYTES.get()/(1024*1024)).append(", GL allocations=").append(ALLOCATIONS.get()).toString();
     }
 
     /** Render thread: poll without waiting, then admit one new job only if coarse work is idle. */
@@ -214,7 +236,7 @@ final class LegacyGpuVolume {
             || GL11.glGetInteger(GL11.GL_MAX_TEXTURE_SIZE)<Math.max(768,shapes.length/128)) return null;
         int draw=GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING),read=GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int active=GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
-        int[] old2d=new int[4], old3d=new int[4], textures=new int[5];
+        int[] old2d=new int[4], old3d=new int[4], textures=cachedTextures;
         for(int i=0;i<4;i++){GL13.glActiveTexture(GL13.GL_TEXTURE0+i);old2d[i]=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
             old3d[i]=GL11.glGetInteger(GL12.GL_TEXTURE_BINDING_3D);}
         GL13.glActiveTexture(active);
@@ -222,7 +244,7 @@ final class LegacyGpuVolume {
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         GL11.glPushClientAttrib(GL11.GL_CLIENT_PIXEL_STORE_BIT);
         try {
-            if(program==0)program=LegacyGpuBaker.shaderProgram(VERTEX,FRAGMENT);
+            if(program==0||!GL20.glIsProgram(program))program=LegacyGpuBaker.shaderProgram(VERTEX,FRAGMENT);
             GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT,2);
             GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH,0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS,0);
@@ -231,24 +253,37 @@ final class LegacyGpuVolume {
             GL11.glPixelStorei(GL12.GL_UNPACK_IMAGE_HEIGHT,0);
             GL11.glPixelStorei(GL12.GL_UNPACK_SKIP_IMAGES,0);
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
-            textures[0]=GL11.glGenTextures();
+            if(textures[0]==0||!GL11.glIsTexture(textures[0])){textures[0]=GL11.glGenTextures();allocatedDepth=0;}
             GL11.glBindTexture(GL12.GL_TEXTURE_3D,textures[0]);
             params(GL12.GL_TEXTURE_3D);
             GL11.glTexParameteri(GL12.GL_TEXTURE_3D,GL12.GL_TEXTURE_WRAP_R,GL12.GL_CLAMP_TO_EDGE);
             if(voxelStaging==null||voxelStaging.capacity()<voxels.length)voxelStaging=BufferUtils.createShortBuffer(voxels.length);
             voxelStaging.clear();voxelStaging.put(voxels).flip();
-            GL12.glTexImage3D(GL12.GL_TEXTURE_3D,0,GL30.GL_R16UI,128,400,top,0,
+            int capacity=((top+31)/32)*32;
+            if(allocatedDepth!=capacity){
+                GL12.glTexImage3D(GL12.GL_TEXTURE_3D,0,GL30.GL_R16UI,128,400,capacity,0,
+                    GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,(ByteBuffer)null);
+                allocatedDepth=capacity;ALLOCATIONS.incrementAndGet();
+            }
+            GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D,0,0,0,0,128,400,top,
                 GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,voxelStaging);
+            UPLOAD_BYTES.addAndGet((long)voxels.length*2);
             GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT,4);
             floatTexture(textures,1,palette,256,768);
             floatTexture(textures,2,tints,512,400);
             floatTexture(textures,3,shapes,32,shapes.length/128);
             int edge=Projection.TILE_PIXELS;
-            textures[4]=GL11.glGenTextures();
+            if(textures[4]==0||!GL11.glIsTexture(textures[4])){
+                textures[4]=GL11.glGenTextures();allocatedHeights[4]=0;
+            }
             GL11.glBindTexture(GL11.GL_TEXTURE_2D,textures[4]);
             params(GL11.GL_TEXTURE_2D);
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL11.GL_RGBA8,edge,edge,0,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,(ByteBuffer)null);
-            fbo=GL30.glGenFramebuffers();GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,fbo);
+            if(allocatedHeights[4]!=edge){
+                GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL11.GL_RGBA8,edge,edge,0,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,(ByteBuffer)null);
+                allocatedHeights[4]=edge;ALLOCATIONS.incrementAndGet();
+            }
+            if(cachedFbo==0||!GL30.glIsFramebuffer(cachedFbo))cachedFbo=GL30.glGenFramebuffers();
+            fbo=cachedFbo;GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,fbo);
             GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,GL30.GL_COLOR_ATTACHMENT0,GL11.GL_TEXTURE_2D,textures[4],0);
             if(GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER)!=GL30.GL_FRAMEBUFFER_COMPLETE)
                 throw new IllegalStateException("GPU voxel framebuffer incomplete");
@@ -263,6 +298,7 @@ final class LegacyGpuVolume {
             GL20.glUniform1f(GL20.glGetUniformLocation(program,"offset"),offset);
             GL20.glUniform2f(GL20.glGetUniformLocation(program,"pitch"),(float)Projection.sin(),(float)Projection.cos());
             GL20.glUniform1i(GL20.glGetUniformLocation(program,"samples"),four?4:1);
+            GL20.glUniform1i(GL20.glGetUniformLocation(program,"depthLighting"),Boolean.parseBoolean(System.getProperty("diorama.gpuDepthLighting","true"))?1:0);
             GL11.glBegin(GL11.GL_QUADS);
             GL11.glVertex2f(-1,-1);GL11.glVertex2f(1,-1);GL11.glVertex2f(1,1);GL11.glVertex2f(-1,1);GL11.glEnd();
             GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT,4);GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH,0);
@@ -289,7 +325,8 @@ final class LegacyGpuVolume {
                     if (fence != null) GL32.glDeleteSync(fence);
                 }
             }
-            ByteBuffer data=BufferUtils.createByteBuffer(edge*edge*4);
+            if(readStaging==null)readStaging=BufferUtils.createByteBuffer(edge*edge*4);
+            ByteBuffer data=readStaging;data.clear();
             GL11.glReadPixels(0,0,edge,edge,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,data);
             return decode(data);
         } catch(RuntimeException|LinkageError failure){
@@ -297,8 +334,9 @@ final class LegacyGpuVolume {
         } finally {
             GL20.glUseProgram(0);GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER,draw);
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,read);
-            if(fbo!=0)GL30.glDeleteFramebuffers(fbo);
-            for(int texture:textures)if(texture!=0)GL11.glDeleteTextures(texture);
+            if(failed){if(cachedFbo!=0)GL30.glDeleteFramebuffers(cachedFbo);cachedFbo=0;
+                for(int i=0;i<textures.length;i++){if(textures[i]!=0)GL11.glDeleteTextures(textures[i]);textures[i]=0;allocatedHeights[i]=0;}
+                allocatedDepth=0;}
             GL11.glPopClientAttrib();GL11.glPopAttrib();
             for(int i=0;i<4;i++){GL13.glActiveTexture(GL13.GL_TEXTURE0+i);
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D,old2d[i]);GL11.glBindTexture(GL12.GL_TEXTURE_3D,old3d[i]);}
@@ -308,10 +346,16 @@ final class LegacyGpuVolume {
 
     private static void floatTexture(int[] textures,int unit,float[] data,int width,int height){
         GL13.glActiveTexture(GL13.GL_TEXTURE0+unit);
-        textures[unit]=GL11.glGenTextures();GL11.glBindTexture(GL11.GL_TEXTURE_2D,textures[unit]);params(GL11.GL_TEXTURE_2D);
+        if(textures[unit]==0||!GL11.glIsTexture(textures[unit])){textures[unit]=GL11.glGenTextures();allocatedHeights[unit]=0;}
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,textures[unit]);params(GL11.GL_TEXTURE_2D);
         if(floatStaging==null||floatStaging.capacity()<data.length)floatStaging=BufferUtils.createFloatBuffer(data.length);
         floatStaging.clear();floatStaging.put(data).flip();
-        GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL30.GL_RGBA32F,width,height,0,GL11.GL_RGBA,GL11.GL_FLOAT,floatStaging);
+        if(allocatedHeights[unit]!=height){
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL30.GL_RGBA32F,width,height,0,GL11.GL_RGBA,GL11.GL_FLOAT,(ByteBuffer)null);
+            allocatedHeights[unit]=height;ALLOCATIONS.incrementAndGet();
+        }
+        GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D,0,0,0,width,height,GL11.GL_RGBA,GL11.GL_FLOAT,floatStaging);
+        UPLOAD_BYTES.addAndGet((long)data.length*4);
     }
 
     private static void params(int target){

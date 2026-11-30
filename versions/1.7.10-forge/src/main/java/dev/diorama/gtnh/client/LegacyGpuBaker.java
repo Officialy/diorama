@@ -33,6 +33,8 @@ final class LegacyGpuBaker {
     private static final AtomicLong COMPLETED = new AtomicLong(), FALLBACKS = new AtomicLong();
     private static final int SIZE = 128;
     private static int program;
+    private static FloatBuffer columnStaging;
+    private static ByteBuffer pixelStaging;
     private static volatile boolean failed;
     private static final String VERTEX = "#version 120\nvoid main(){gl_Position=gl_Vertex;}";
     private static final String FRAGMENT = "#version 120\n"
@@ -161,8 +163,8 @@ final class LegacyGpuBaker {
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SWAP_BYTES, 0);
-            FloatBuffer columns = BufferUtils.createFloatBuffer(data.length);
-            columns.put(data).flip();
+            if(columnStaging==null||columnStaging.capacity()<data.length)columnStaging=BufferUtils.createFloatBuffer(data.length);
+            FloatBuffer columns=columnStaging;columns.clear();columns.put(data).flip();
             GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA32F, 128, 400, 0,
                 GL11.GL_RGBA, GL11.GL_FLOAT, columns);
             output = GL11.glGenTextures();
@@ -194,7 +196,8 @@ final class LegacyGpuBaker {
             GL11.glBegin(GL11.GL_QUADS);
             GL11.glVertex2f(-1,-1); GL11.glVertex2f(1,-1); GL11.glVertex2f(1,1); GL11.glVertex2f(-1,1);
             GL11.glEnd();
-            ByteBuffer result = BufferUtils.createByteBuffer(SIZE * SIZE * 4);
+            if(pixelStaging==null)pixelStaging=BufferUtils.createByteBuffer(SIZE*SIZE*4);
+            ByteBuffer result=pixelStaging;result.clear();
             GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 4);
             GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH, 0);
             GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS, 0);

@@ -189,7 +189,11 @@ try:
     uniforms(p,{"samples":4})
     quad(512)
     assert pixel(32,24)[3]==255 and pixel(400,24)[3]==0
-    print("Voxel GPU fixture:",known,unknown,"and four-sample coverage")
+    uniforms(p,{"samples":1,"depthLighting":1})
+    quad(512)
+    lit=pixel(32,24)
+    assert lit[0]>100 and lit[3]==255 and pixel(400,24)[3]==0,(lit,pixel(400,24))
+    print("Voxel GPU fixture:",known,unknown,"four-sample and depth lighting coverage",lit)
     use(0);delete_program(p)
 
     p=program("LegacyFogShader")
