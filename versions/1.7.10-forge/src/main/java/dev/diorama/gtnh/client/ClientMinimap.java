@@ -471,6 +471,7 @@ public final class ClientMinimap {
             List<TileKey> candidates = new ArrayList<>(ordered);
             if (candidates.size() > options.resident - 8) candidates = candidates.subList(0, options.resident - 8);
             if (map != null && map.viewport().pixelsPerUnit() >= 6 && options.highResolution
+                && !(layer!=TileKey.SURFACE&&TerrainPreview.caveFogEnabled())
                 && TerrainPreviewJob.availableDetailSlots() >= 2) scheduleHighResolution(live, map.viewport());
             int freeSlots = TerrainPreviewJob.availableDetailSlots();
             for (int slots = freeSlots; slots > 0; slots--) {
@@ -1086,7 +1087,8 @@ public final class ClientMinimap {
             graphics.setFont(new java.awt.Font("SansSerif",java.awt.Font.BOLD,Math.max(11,Math.min(24,width/100))));
             for(LegacyWaypointBook.Point pin:pins){
                 if(!pin.enabled())continue;
-                double u=Projection.u(pin.x()+.5,pin.z()+.5),v=Projection.v(pin.x()+.5,pin.y(),pin.z()+.5);
+                double u=pin.x()+.5,v=(pin.z()+.5)*Math.sin(Math.toRadians(MapStyle.DEFAULT.pitchDegrees()))
+                    -pin.y()*Math.cos(Math.toRadians(MapStyle.DEFAULT.pitchDegrees()));
                 int x=(int)Math.round((u-u0)*width/(u1-u0)),y=(int)Math.round((v-v0)*height/(v1-v0));
                 if(x<0||y<0||x>=width||y>=height)continue;
                 graphics.setColor(java.awt.Color.BLACK);graphics.fillOval(x-6,y-6,13,13);

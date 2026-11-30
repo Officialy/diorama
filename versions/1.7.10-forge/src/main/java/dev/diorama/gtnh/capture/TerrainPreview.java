@@ -443,7 +443,8 @@ public final class TerrainPreview {
 
         public int[] bakeHighResolution() {
             this.validateForBake();
-            int[] raster = TileBaker.bakeHighResolution(this.key, this, this.looks,seen!=null);
+            if(seen!=null)throw new IllegalStateException("HD cave fog is not supported yet");
+            int[] raster = TileBaker.bakeHighResolution(this.key, this, this.looks);
             if (!this.stillCurrent()) throw new IllegalStateException("Stale high-resolution preview");
             return raster;
         }
@@ -456,7 +457,8 @@ public final class TerrainPreview {
         public int @Nullable [] bakeCoarse(int @Nullable [] history, int stride) {
             if (history != null) checkRaster(history);
             this.validateForBake();
-            int[] fresh = TileBaker.bakeCoarse(this.key, this, this.looks, stride,seen!=null);
+            if(seen!=null)throw new IllegalStateException("Coarse cave fog is not supported yet");
+            int[] fresh = TileBaker.bakeCoarse(this.key, this, this.looks, stride);
             if (!this.stillCurrent()) throw new IllegalStateException("Preview projection/style changed while baking");
             return PreviewTileStore.retain(fresh, history);
         }
@@ -472,7 +474,7 @@ public final class TerrainPreview {
 
         private TileImage bake(@Nullable BitSet patches, boolean refined) {
             this.validateForBake();
-            TileImage image = refined ? TileBaker.bakeRefined(this.key, this, this.looks, patches,seen!=null)
+            TileImage image = refined && seen==null ? TileBaker.bakeRefined(this.key, this, this.looks, patches)
                 : TileBaker.bake(this.key, this, this.looks, patches, seen!=null);
             if (!this.stillCurrent()) throw new IllegalStateException("Preview projection/style changed while baking");
             return image;
