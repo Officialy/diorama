@@ -71,7 +71,9 @@ public final class ClientMinimap {
     private static volatile String exportStatus = "";
 
     private final Map<TileKey, CachedTile> tiles = new LinkedHashMap<>(193, 0.75f, false);
-    private final Map<TileKey,CachedTile> nativeCache=new LinkedHashMap<>(16,.75f,true);
+    private static final int NATIVE_CACHE_LIMIT=32;
+    private final Map<TileKey,CachedTile> nativeCache=new LinkedHashMap<>(32,.75f,true);
+    private final Set<TileKey> vectorWanted=new HashSet<>();
     private final Map<TileKey, CachedTile> highRes = new LinkedHashMap<>(HD_TILES + 1, 0.75f, true);
     private final Map<TileKey, int[]> history = new LinkedHashMap<>(193, 0.75f, true);
     private final Set<TileKey> visibleKeys = new HashSet<>();
@@ -949,6 +951,7 @@ public final class ClientMinimap {
         LegacyGpuVolume.clearChunkPages();
         LegacyVectorRenderer.clear();
         nativeCache.clear();
+        vectorWanted.clear();
         completedBakes = provisionalBakes = coarseBakes = bakeSequence = 0;
         window = null;
         session = null;
@@ -1183,47 +1186,58 @@ public final class ClientMinimap {
 
     /** Native face jobs share the small vector worker queue but do not consume a baked raster. */
     private float @Nullable [] nativeVector(TileKey key,CachedTile tile){
-        if(window==null||key.isCave()||key.lod()!=0||!window.hasReady(key))return null;
+        if(key.isCave()||key.lod()!=0||!vectorWanted.contains(key))return null;
         nativeCache.get(key);
-        if(tile.nativeRevision!=tile.revision){
-            tile.cancelNative();
+        if(tile.nativeJob!=null&&tile.nativeJob.isDone()){
+            try{
+                float[] next=tile.nativeJob.get();
+                if(next!=null&&next.length>0){
+                    if(tile.faces!=null)LegacyVectorRenderer.forget(tile.faces);
+                    tile.faces=next;
+                }
+            }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+            catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException failed){LOG.debug("Native vector fallback",failed);}
+            finally{tile.nativeJob=null;}
+        }
+        if(window==null||!window.hasReady(key))return tile.faces;
+        if(tile.nativeJob==null&&tile.nativeRevision!=tile.revision&&System.nanoTime()>=tile.nextNativeUpdate){
+            if(!nativeCache.containsKey(key)&&nativeCache.size()>=NATIVE_CACHE_LIMIT){
+                TileKey victim=null;
+                for(TileKey k:nativeCache.keySet())if(!vectorWanted.contains(k)){victim=k;break;}
+                if(victim==null)return tile.faces;
+                nativeCache.remove(victim).cancelNative();
+            }
             try{
                 TerrainPreview.Work work=window.prepare(key);
                 tile.nativeJob=VECTOR_WORKER.submit(()->work.nativeFaces(32768));
-                while(nativeCache.size()>=16&&!nativeCache.containsKey(key)){
-                    var oldest=nativeCache.entrySet().iterator().next();
-                    oldest.getValue().cancelNative();nativeCache.remove(oldest.getKey());
-                }
                 nativeCache.put(key,tile);
                 tile.nativeRevision=tile.revision;
-            }catch(RejectedExecutionException busy){return null;}
-        }
-        if(tile.nativeJob!=null&&tile.nativeJob.isDone()){
-            try{tile.faces=tile.nativeJob.get();}
-            catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
-            catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException failed){LOG.debug("Native vector fallback",failed);}
-            finally{tile.nativeJob=null;}
+                tile.nextNativeUpdate=System.nanoTime()+500_000_000L;
+            }catch(RejectedExecutionException busy){return tile.faces;}
         }
         return tile.faces;
     }
 
-    /** Submit only immutable baked rasters to the independent, bounded vector worker. */
+    /** Keep the last successfully built paths until a replacement has finished. */
     private int @Nullable [] vector(CachedTile tile) {
         int[] source=tile.pixels;
-        if(source==null)return null;
-        if(tile.vectorSource!=source) {
-            tile.cancelVector();
-            try {
+        if(tile.vectorJob!=null&&tile.vectorJob.isDone()){
+            try{
+                int[] next=tile.vectorJob.get();
+                if(next!=null){
+                    if(tile.paths!=null)LegacyVectorRenderer.forget(tile.paths);
+                    tile.paths=next;
+                }
+            }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+            catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException failure){LOG.debug("Diorama vector tile fell back to raster",failure);}
+            finally{tile.vectorJob=null;}
+        }
+        if(source!=null&&tile.vectorJob==null&&tile.vectorSource!=source&&System.nanoTime()>=tile.nextVectorUpdate){
+            try{
                 tile.vectorJob=VECTOR_WORKER.submit(()->MapViewportController.vectorPaths(source,SVG_PATH_LIMIT));
                 tile.vectorSource=source;
-            } catch(RejectedExecutionException busy) { return null; }
-        }
-        if(tile.vectorJob!=null&&tile.vectorJob.isDone()) {
-            try { tile.paths=tile.vectorJob.get(); }
-            catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
-            catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException failure) {
-                LOG.debug("Diorama vector tile fell back to raster",failure);
-            } finally { tile.vectorJob=null; }
+                tile.nextVectorUpdate=System.nanoTime()+500_000_000L;
+            }catch(RejectedExecutionException busy){return tile.paths;}
         }
         return tile.paths;
     }
@@ -1302,6 +1316,13 @@ public final class ClientMinimap {
             GL11.glEnable(GL11.GL_TEXTURE_2D);
             GL11.glColor4f(1, 1, 1, 1);
             LegacyFogShader.begin(0,0,screen.mapWidth(),screen.mapHeight());
+            vectorWanted.clear();
+            if(options.svg&&options.nativeVector){
+                List<TileKey> nearest=new ArrayList<>();
+                for(TileKey key:keys)if(key.layer()==drawnLayer&&key.lod()==0&&view.clip(key)!=null)nearest.add(key);
+                nearest.sort(Comparator.comparingDouble(key->Math.hypot(key.minU()+key.units()*.5-view.centerU(),key.minV()+key.units()*.5-view.centerV())));
+                vectorWanted.addAll(nearest.subList(0,Math.min(NATIVE_CACHE_LIMIT,nearest.size())));
+            }
             LegacyVectorRenderer.beginFrame();
             int vectorBudget=SVG_FRAME_PATHS,gpuBudget=250000;
             vectorTiles=rasterTiles=nativeTiles=0;
@@ -1584,17 +1605,17 @@ public final class ClientMinimap {
         private @Nullable Future<int[]> vectorJob;
         private @Nullable Future<float[]> nativeJob;
         private float @Nullable [] faces;
-        private long nativeRevision=-1;
+        private long nativeRevision=-1,nextNativeUpdate,nextVectorUpdate;
         private void cancelNative(){
             if(nativeJob!=null){nativeJob.cancel(false);VECTOR_WORKER.purge();}
             if(faces!=null)LegacyVectorRenderer.forget(faces);
-            nativeJob=null;faces=null;nativeRevision=-1;
+            nativeJob=null;faces=null;nativeRevision=-1;nextNativeUpdate=0;
         }
 
         private void cancelVector() {
             if(vectorJob!=null){vectorJob.cancel(false);VECTOR_WORKER.purge();}
             if(paths!=null)LegacyVectorRenderer.forget(paths);
-            vectorJob=null;vectorSource=null;paths=null;
+            vectorJob=null;vectorSource=null;paths=null;nextVectorUpdate=0;
         }
         private DynamicTexture texture;
         private int id = -1;

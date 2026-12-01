@@ -373,3 +373,7 @@ V cycles Raster → Native vector → Raster-derived paths → Raster. Native ve
 Heightfield preview now starts rays at the actual captured maximum height and traverses column boundaries analytically, rather than scanning all 256 Y levels. This addresses false unknown coverage from missing columns above the terrain; the regression fixture deliberately leaves distant high-ray columns unknown. GPU status also reports CPU preparation and render-thread submission microseconds per job. Chunk page identities clear on map reset.
 
 The atlas page table additionally carries a 16-bit non-air section mask per chunk. The voxel ray marcher can skip entire known-empty sections up to the next vertical section or horizontal chunk boundary instead of fetching every air voxel. Missing chunks and unresolved state IDs are never marked empty. The shader fixture covers a floor below empty sections and an adjacent unknown region.
+
+### Stable vector updates
+
+Native and raster-derived vector jobs retain the last successful geometry while replacements are built, with a 500ms minimum refresh interval. The nearest 32 visible detail tiles are eligible for native meshes; visible entries are not evicted to satisfy another visible request. VBO cache eviction protects geometry drawn in the current and preceding frame, and allows up to 96 buffers / 6.5 million vertices (approximately 149 MiB of packed vertex data at the limit). This addresses identified mesh churn; client testing is still required.

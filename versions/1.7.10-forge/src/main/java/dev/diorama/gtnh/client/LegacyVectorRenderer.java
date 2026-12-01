@@ -17,9 +17,11 @@ import dev.diorama.Projection;
 /** Client GL thread only: persistent vertex buffers for vector paths, independent of viewport. */
 final class LegacyVectorRenderer {
     private static final Logger LOG=LogManager.getLogger("Diorama");
-    private static final int MAX_BUFFERS=64, MAX_VERTICES=1_500_000;
+    private static final int MAX_BUFFERS=96, MAX_VERTICES=6_500_000;
     private static final LinkedHashMap<Object,int[]> CACHE=new LinkedHashMap<>(64,.75f,true);
     private static int vertices,program,uploads;
+    private static final java.util.Set<Object> drawnRecently=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private static final java.util.Set<Object> drawnThisFrame=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private static boolean failed;
     private static FloatBuffer staging;
     private static final String VERTEX="#version 150\nin vec2 position;in vec4 rgba;out vec4 color;out vec2 local;uniform vec4 transform;"
@@ -28,10 +30,11 @@ final class LegacyVectorRenderer {
         +"void main(){if(any(lessThan(local,vec2(0)))||any(greaterThan(local,vec2(512))))discard;outColor=color;}";
 
     private LegacyVectorRenderer(){}
-    static void beginFrame(){uploads=0;}
+    static void beginFrame(){uploads=0;drawnRecently.clear();drawnRecently.addAll(drawnThisFrame);drawnThisFrame.clear();}
     static String stats(){return new StringBuilder().append(CACHE.size()).append(" VBOs, ").append(vertices).append(" vertices").toString();}
 
     static void forget(Object source){
+        drawnRecently.remove(source);drawnThisFrame.remove(source);
         int[] item=CACHE.remove(source);
         if(item!=null){vertices-=item[2];GL30.glDeleteVertexArrays(item[0]);GL15.glDeleteBuffers(item[1]);}
     }
@@ -50,7 +53,7 @@ final class LegacyVectorRenderer {
         if(count==0)return true;
         if(count>MAX_VERTICES||count%3!=0)return false;
         int[] cached=CACHE.get(geometry);
-        if(cached==null&&uploads>=1)return false;
+        if(cached==null&&uploads>=2)return false;
         boolean entered=false;
         int oldProgram=0,oldVao=0,oldBuffer=0;
         boolean captured=false,cull=false;
@@ -61,7 +64,12 @@ final class LegacyVectorRenderer {
             if(program==0||!GL20.glIsProgram(program))program=LegacyGpuBaker.shaderProgram(VERTEX,FRAGMENT);
             if(cached!=null&&(!GL30.glIsVertexArray(cached[0])||!GL15.glIsBuffer(cached[1]))){forget(geometry);cached=null;}
             if(cached==null){
-                while(!CACHE.isEmpty()&&(CACHE.size()>=MAX_BUFFERS||vertices+count>MAX_VERTICES))forget(CACHE.keySet().iterator().next());
+                while(!CACHE.isEmpty()&&(CACHE.size()>=MAX_BUFFERS||vertices+count>MAX_VERTICES)){
+                    Object victim=null;
+                    for(Object key:CACHE.keySet())if(!drawnRecently.contains(key)&&!drawnThisFrame.contains(key)){victim=key;break;}
+                    if(victim==null)return false;
+                    forget(victim);
+                }
                 if(staging==null||staging.capacity()<count*6)staging=BufferUtils.createFloatBuffer(count*6);
                 staging.clear();
                 if(geometry instanceof int[] paths){
@@ -90,7 +98,7 @@ final class LegacyVectorRenderer {
             GL20.glUseProgram(program);
             GL20.glUniform4f(GL20.glGetUniformLocation(program,"transform"),(float)(2*sx/width),(float)(-2*sy/height),
                 (float)(2*ox/width-1),(float)(1-2*oy/height));
-            GL30.glBindVertexArray(cached[0]);GL11.glDrawArrays(GL11.GL_TRIANGLES,0,cached[2]);return true;
+            GL30.glBindVertexArray(cached[0]);GL11.glDrawArrays(GL11.GL_TRIANGLES,0,cached[2]);drawnThisFrame.add(geometry);return true;
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){
             failed=true;LOG.warn("Diorama vector VBO renderer unavailable; using raster/path fallback",error);return false;
         }finally{
