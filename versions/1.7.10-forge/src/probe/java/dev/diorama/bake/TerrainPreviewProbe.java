@@ -57,7 +57,9 @@ public final class TerrainPreviewProbe {
     private static void nativeFaces(){
         PreparedBlockLooks looks=table();
         TerrainPreview.Work partial=TerrainPreview.prepareExtended(looks,looks.session(),KEY,new ChunkSnapshot[]{snapshot(looks,0,0,true)});
-        require(partial.nativeFaces(32768)==null,"native faces do not expose incomplete ray span");
+        float[] partialMesh=partial.nativeFaces(32768);
+        require(partialMesh!=null&&partialMesh.length>0&&partialMesh.length%36==0,"partial floor yields bounded known vector geometry");
+        for(int i=1;i<partialMesh.length;i+=6)require(partialMesh[i]<16*Projection.sin()*Projection.PIXELS_PER_UNIT,"native faces stop before missing front columns");
         ChunkSnapshot[] floor=new ChunkSnapshot[8*12];
         for(int i=0;i<floor.length;i++)floor[i]=snapshot(looks,i%8,i/8,true);
         TerrainPreview.Work complete=TerrainPreview.prepareExtended(looks,looks.session(),KEY,floor);

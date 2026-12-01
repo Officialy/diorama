@@ -346,19 +346,33 @@ public final class TerrainPreview {
             double sin=Projection.sin(),cos=Projection.cos(),v0=z0*sin-key.minV();
             int rows=(int)Math.ceil((key.units()+top*cos-v0)/sin)+2;
             if(rows>GPU_ROWS)return null;
-            for(int z=z0;z<=z0+rows;z++)for(int x=x0;x<x0+GPU_COLUMNS;x+=16)
-                if(chunk(x>>4,z>>4)==null)return null;
+            // For each X, track the nearest missing column in front of each face.
+            // A face can be drawn only above the minimum projected V of that missing column.
+            // This permits genuinely known geometry in a partially captured tile.
+            int[] frontMissing=new int[GPU_COLUMNS*rows];
+            for(int x=0;x<GPU_COLUMNS;x++){
+                int missing=chunk((x0+x)>>4,(z0+rows)>>4)==null?rows:Integer.MAX_VALUE;
+                for(int z=rows-1;z>=0;z--){
+                    frontMissing[z*GPU_COLUMNS+x]=missing;
+                    if(chunk((x0+x)>>4,(z0+z)>>4)==null)missing=z;
+                }
+            }
             java.util.Map<Long,int[][]> decoded=new HashMap<>();
+            java.util.Map<Long,ChunkSnapshot.Tints> tintCache=new HashMap<>();
             it.unimi.dsi.fastutil.floats.FloatArrayList mesh=new it.unimi.dsi.fastutil.floats.FloatArrayList(8192);
             float[] cube={0,0,0,1,1,1};
             float[][] shapes=looks.shapes;
             for(int z=0;z<rows;z++)for(int x=0;x<GPU_COLUMNS;x++){
                 int wx=x0+x,wz=z0+z;
                 ChunkSnapshot current=chunk(wx>>4,wz>>4),south=chunk(wx>>4,(wz+1)>>4);
-                if(current==null||south==null)return null;
+                if(current==null)continue;
+                int missing=frontMissing[z*GPU_COLUMNS+x];
+                float clipBottom=missing==Integer.MAX_VALUE?Projection.TILE_PIXELS:
+                    (float)((v0+missing*sin-top*cos)*Projection.PIXELS_PER_UNIT);
+                if(clipBottom<=0)continue;
                 int yTop=current.surface(wx,wz);
                 if(yTop<0)continue;
-                int southTop=south.surface(wx,wz+1);
+                int southTop=south==null?yTop:south.surface(wx,wz+1);
                 int first=Math.max(0,Math.min(yTop,southTop+1));
                 int[][] sections=decoded.get(current.key());
                 if(sections==null){
@@ -366,19 +380,19 @@ public final class TerrainPreview {
                     for(int i=0;i<16;i++)sections[i]=current.sectionIds(i);
                     decoded.put(current.key(),sections);
                 }
-                ChunkSnapshot.Tints t=current.bakeTints();
+                ChunkSnapshot.Tints t=tintCache.get(current.key());
+                if(t==null){t=current.bakeTints();tintCache.put(current.key(),t);}
                 int column=((wz&15)<<4)|(wx&15);
                 for(int y=first;y<=yTop;y++){
                     int[] section=sections[y>>4];
                     if(section==null)continue;
                     int id=section.length==1?section[0]:section[((y&15)<<8)|column];
-                    if(id<0||!looks.isPrepared(id))return null;
-                    if(looks.kind[id]==Looks.AIR)continue;
-                    // Transparent/plant geometry requires actual depth compositing, not opaque face ordering.
-                    if(looks.kind[id]!=Looks.SOLID&&looks.kind[id]!=Looks.LAVA&&looks.kind[id]!=Looks.WATER)return null;
+                    if(id<0||!looks.isPrepared(id)||looks.kind[id]==Looks.AIR)continue;
+                    // Vector art is intentionally flat-shaded. Treat foliage and transparent materials
+                    // as stylised opaque faces rather than rejecting the entire tile.
                     int shape=looks.shape[id];
                     float[] boxes=shape==0?cube:shape<shapes.length?shapes[shape]:null;
-                    if(boxes==null||boxes.length==0||boxes.length%6!=0||boxes.length>96)return null;
+                    if(boxes==null||boxes.length==0||boxes.length%6!=0||boxes.length>96)boxes=cube;
                     int tint=looks.constantTint[id];
                     if(tint<0)tint=switch(looks.tint[id]){
                         case Looks.TINT_GRASS -> t.grass()[column];
@@ -395,13 +409,13 @@ public final class TerrainPreview {
                         float nearTop=(float)((v0+zb*sin-yb*cos)*Projection.PIXELS_PER_UNIT);
                         float farTop=(float)((v0+za*sin-yb*cos)*Projection.PIXELS_PER_UNIT);
                         float nearBottom=(float)((v0+zb*sin-ya*cos)*Projection.PIXELS_PER_UNIT);
-                        if(y==yTop&&!nativeQuad(mesh,maxFaces,xA,farTop,xB,nearTop,topColor))return null;
-                        if((y>southTop||shape!=0&&y==yTop)&&!nativeQuad(mesh,maxFaces,xA,nearTop,xB,nearBottom,sideColor))return null;
+                        if(y==yTop&&!nativeQuad(mesh,maxFaces,xA,farTop,xB,Math.min(nearTop,clipBottom),topColor))return null;
+                        if((y>southTop||shape!=0&&y==yTop)&&!nativeQuad(mesh,maxFaces,xA,nearTop,xB,Math.min(nearBottom,clipBottom),sideColor))return null;
                     }
                 }
             }
             if(!stillCurrent())return null;
-            return mesh.toFloatArray();
+            return mesh.isEmpty()?null:mesh.toFloatArray();
         }
 
         private static int nativeColor(int plain,int tinted,float weight,int tint,float shade){

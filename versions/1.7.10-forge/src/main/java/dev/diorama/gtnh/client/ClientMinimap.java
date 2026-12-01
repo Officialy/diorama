@@ -505,7 +505,7 @@ public final class ClientMinimap {
             // obsolete Work objects: only prepare when a worker is available.
             List<TileKey> candidates = new ArrayList<>(ordered);
             if (candidates.size() > options.resident - 8) candidates = candidates.subList(0, options.resident - 8);
-            if (map != null && map.viewport().pixelsPerUnit() >= 6 && options.highResolution && !options.svg
+            if (map != null && map.viewport().pixelsPerUnit() >= 6 && options.highResolution
                 && !(layer!=TileKey.SURFACE&&TerrainPreview.caveFogEnabled())
                 && TerrainPreviewJob.availableDetailSlots() >= 2 && chooseMissing(live) == null
                 && chooseCoarse(live) == null) scheduleHighResolution(live, map.viewport());
@@ -1176,7 +1176,7 @@ public final class ClientMinimap {
 
     static String vectorStatus() {
         ClientMinimap hud=installed;
-        return hud==null?"SVG paths":new StringBuilder("SVG paths: ").append(hud.vectorTiles)
+        return hud==null?"Vector map":new StringBuilder(options().nativeVector?"Native vector | path tiles: ":"Raster-derived paths: ").append(hud.vectorTiles)
             .append(" tiles | native faces: ").append(hud.nativeTiles).append(" | raster fallback: ").append(hud.rasterTiles).append(" | ").append(LegacyVectorRenderer.stats()).toString();
     }
 
@@ -1304,13 +1304,14 @@ public final class ClientMinimap {
             LegacyVectorRenderer.beginFrame();
             int vectorBudget=SVG_FRAME_PATHS,gpuBudget=250000;
             vectorTiles=rasterTiles=nativeTiles=0;
+            Set<TileKey> nativeDrawn=new HashSet<>();
             for (TileKey key : keys) {
                 if (key.layer() != drawnLayer) continue;
                 MapViewportController.Tile part = view.clip(key);
                 if (part == null) continue;
                 CachedTile tile = tileFor(key);
                 if (tile == null) continue;
-                boolean nativeMode=options.svg&&options.nativeVector&&!mc.gameSettings.anaglyph&&preferred==0&&view.pixelsPerUnit()>=2;
+                boolean nativeMode=options.svg&&options.nativeVector&&!mc.gameSettings.anaglyph&&key.lod()==0;
                 if(tile.pixels==null&&displayTexture(tile,mc)<=0&&!nativeMode)continue;
                 tile.lastViewed = ++viewSequence;
                 if (preferred == 1 && key.lod() == 0) {
@@ -1320,16 +1321,8 @@ public final class ClientMinimap {
                         continue;
                 }
                 if (!mapCurrent(mc, screen, shown, shownTextures, drawnLayer)) return;
-                if(nativeMode&&gpuBudget>0){
-                    float[] faces=nativeVector(key,tile);
-                    if(faces!=null&&faces.length>0&&faces.length/36<=gpuBudget
-                        &&LegacyVectorRenderer.draw(faces,part,screen.mapWidth(),screen.mapHeight())){
-                        gpuBudget-=faces.length/36;nativeTiles++;
-                        LegacyFogShader.cover(tile.pixels,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
-                        continue;
-                    }
-                }
-                if(options.svg && !mc.gameSettings.anaglyph && (gpuBudget>0||vectorBudget>0)) {
+                float[] faces=nativeMode&&gpuBudget>0?nativeVector(key,tile):null;
+                if(options.svg && !options.nativeVector && !mc.gameSettings.anaglyph && (gpuBudget>0||vectorBudget>0)) {
                     int[] paths=vector(tile);
                     if(paths!=null) {
                         int count=paths.length/5;
@@ -1344,7 +1337,7 @@ public final class ClientMinimap {
                     }
                 }
                 int display=displayTexture(tile,mc);
-                if(display<=0)continue;
+                if(display>0){
                 rasterTiles++;
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D,display);
                 LegacyMinimapDraw.filter(view.pixelsPerUnit() * (1 << key.lod()));
@@ -1357,8 +1350,14 @@ public final class ClientMinimap {
                 if (!mapCurrent(mc, screen, shown, shownTextures, drawnLayer)) return;
                 mesh.draw();
                 LegacyFogShader.cover(tile.uploaded,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
+                }
+                // Preserve the normal raster underneath incomplete native geometry.
+                if(faces!=null&&faces.length/36<=gpuBudget
+                    &&LegacyVectorRenderer.draw(faces,part,screen.mapWidth(),screen.mapHeight())){
+                    gpuBudget-=faces.length/36;nativeTiles++;nativeDrawn.add(key);
+                }
             }
-            if (!options.svg && options.highResolution && view.pixelsPerUnit() >= 6) drawHighResolution(mc, view, state, mesh, drawnLayer);
+            if(options.highResolution&&view.pixelsPerUnit()>=6)drawHighResolution(mc,view,state,mesh,drawnLayer,nativeDrawn);
             LegacyFogShader.finish(view.projectedU(0),view.projectedV(0),1.0/view.pixelsPerUnit(),drawnLayer!=TileKey.SURFACE);
         } catch (RuntimeException failure) {
             drawing = null;
@@ -1369,10 +1368,10 @@ public final class ClientMinimap {
     }
 
     private void drawHighResolution(Minecraft mc, MapViewportController view, ProbeGlState state,
-        Tessellator mesh, int drawnLayer) {
+        Tessellator mesh, int drawnLayer,Set<TileKey> nativeDrawn) {
         boolean uploaded = false;
         for (TileKey key : new ArrayList<>(highRes.keySet())) {
-            if (key.layer() != drawnLayer) continue;
+            if (key.layer() != drawnLayer || nativeDrawn.contains(key)) continue;
             MapViewportController.Tile part = view.clip(key);
             CachedTile hd = highRes.get(key), base = tiles.get(key);
             if (part == null || hd == null || base == null || hd.pixels == null || hd.jobHistory != base.pixels

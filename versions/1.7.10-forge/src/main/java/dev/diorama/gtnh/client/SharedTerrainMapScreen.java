@@ -194,7 +194,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
             return;
         }
         if(keyCode==Keyboard.KEY_V&&!Keyboard.isRepeatEvent()) {
-            ClientMinimap.options().svg=!ClientMinimap.options().svg;
+            ClientMinimap.options().cycleMapRenderer();
             ClientMinimap.saveOptions();
             return;
         }
@@ -299,7 +299,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
             int bottom = height - fontRendererObj.FONT_HEIGHT - 6;
             drawString(fontRendererObj, status, 6, bottom, 0xFFDDDDDD);
             if(ClientMinimap.options().svg)drawString(fontRendererObj,
-                fontRendererObj.trimStringToWidth(ClientMinimap.vectorStatus()+" (V: Raster)",Math.max(0,width-12)),
+                fontRendererObj.trimStringToWidth(ClientMinimap.vectorStatus()+" (V: next mode)",Math.max(0,width-12)),
                 6,bottom-60,0xFFDDDDDD);
             String export = ClientMinimap.exportStatus();
             if (!export.isEmpty()) drawString(fontRendererObj, fontRendererObj.trimStringToWidth(export,Math.max(0,width-12)),

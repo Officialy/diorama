@@ -20,7 +20,12 @@ final class MinimapOptions {
     boolean fog = Boolean.parseBoolean(System.getProperty("diorama.mapFog", "true"));
     boolean smoothZoom = Boolean.getBoolean("diorama.smoothZoom");
     boolean svg = Boolean.getBoolean("diorama.svgMode");
-    boolean nativeVector=Boolean.getBoolean("diorama.nativeVector");
+    boolean nativeVector=Boolean.parseBoolean(System.getProperty("diorama.nativeVector","true"));
+    void cycleMapRenderer(){
+        if(!svg){svg=true;nativeVector=true;}
+        else if(nativeVector)nativeVector=false;
+        else{svg=false;nativeVector=true;}
+    }
     boolean worldWaypoints = Boolean.parseBoolean(System.getProperty("diorama.worldWaypoints", "true"));
     boolean deathWaypoints = Boolean.parseBoolean(System.getProperty("diorama.deathWaypoints", "true"));
     boolean radar = Boolean.getBoolean("diorama.entityRadar");
