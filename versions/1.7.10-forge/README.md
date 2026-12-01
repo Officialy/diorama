@@ -395,3 +395,7 @@ A new persistent rendering preference (default on, `-Ddiorama.consistentShading=
 ### Fullscreen UI refresh
 
 Responsive toolbar: Center player, Go to XYZ, Waypoints, layer, renderer, Rendering (direct GPU settings), Settings, Export and Deposits. Export and deposit filters open compact panels instead of permanently obscuring terrain. Go to XYZ centers the projected viewport without teleporting or requesting chunks; X/Z are bounded to the world range and Y to 0–256. Zoom +/- and mouse wheel, bottom status bar and consistent input hit-testing. The rendering menu is directly accessible from the map. Existing keyboard and waypoint behavior remain available.
+
+### Linear-light approximate shading
+
+GPU heightfield input colours now blend material/tint in linear light. Heightfield and voxel shaders apply default-style ambient/sun colour, height shading, side-face attenuation, saturation/exposure and sRGB encoding rather than shading sRGB values directly. Voxel transparent layers accumulate in linear light before grading. The optional directional/sky samples remain bounded approximations; native vectors use the same unoccluded daylight grade. The heightfield adds a cheap neighbouring-column sky term. This targets the fixed default style and does not reproduce canonical corner occlusion, water absorption, all geometry or full shadow reach. No claim of benchmark parity is made.

@@ -284,6 +284,13 @@ public final class TerrainPreview {
         public static final int GPU_COLUMNS = 128, GPU_ROWS = 400;
 
         /** Detached surface height/colour texture for the approximate GPU preview. */
+        private static float linearChannel(int c){
+            float s=c/255F;
+            return s<=0.04045F?s/12.92F:(float)Math.pow((s+0.055F)/1.055F,2.4);
+        }
+        private static final float[] GPU_LINEAR=new float[256];
+        static {for(int i=0;i<256;i++)GPU_LINEAR[i]=linearChannel(i);}
+
         public float[] gpuColumns() {
             this.validateForBake();
             if (this.key.isCave()) throw new IllegalStateException("GPU surface preview only");
@@ -322,9 +329,9 @@ public final class TerrainPreview {
                     float weight = this.looks.topTintWeight[id];
                     for (int channel = 0; channel < 3; channel++) {
                         int shift = 16 - channel * 8;
-                        float plain = ((this.looks.top[id] >> shift) & 255) / 255F;
-                        float tinted = ((this.looks.topTinted[id] >> shift) & 255) / 255F;
-                        float multiplier = ((tint >> shift) & 255) / 255F;
+                        float plain=GPU_LINEAR[(this.looks.top[id]>>shift)&255];
+                        float tinted=GPU_LINEAR[(this.looks.topTinted[id]>>shift)&255];
+                        float multiplier=GPU_LINEAR[(tint>>shift)&255];
                         columns[i + channel] = plain * (1 - weight) + tinted * multiplier * weight;
                     }
                     columns[i + 3] = y + 1;
@@ -401,8 +408,8 @@ public final class TerrainPreview {
                         case Looks.TINT_WATER -> t.water()[column];
                         default -> 0xFFFFFF;
                     };
-                    int topColor=nativeColor(looks.top[id],looks.topTinted[id],looks.topTintWeight[id],tint,.95F);
-                    int sideColor=nativeColor(looks.side[id],looks.sideTinted[id],looks.sideTintWeight[id],tint,.68F);
+                    int topColor=nativeColor(looks.top[id],looks.topTinted[id],looks.topTintWeight[id],tint,true,y);
+                    int sideColor=nativeColor(looks.side[id],looks.sideTinted[id],looks.sideTintWeight[id],tint,false,y);
                     for(int b=0;b<boxes.length;b+=6){
                         float xA=(x+boxes[b])*Projection.PIXELS_PER_UNIT,xB=(x+boxes[b+3])*Projection.PIXELS_PER_UNIT;
                         float za=z+boxes[b+2],zb=z+boxes[b+5],ya=y+boxes[b+1],yb=y+boxes[b+4];
@@ -418,13 +425,23 @@ public final class TerrainPreview {
             return mesh.isEmpty()?null:mesh.toFloatArray();
         }
 
-        private static int nativeColor(int plain,int tinted,float weight,int tint,float shade){
-            int result=0xFF000000;
-            for(int shift=0;shift<24;shift+=8){
-                float c=((plain>>>shift)&255)*(1-weight)+((tinted>>>shift)&255)*((tint>>>shift)&255)/255F*weight;
-                result|=Math.max(0,Math.min(255,Math.round(c*shade)))<<shift;
-            }
-            return result;
+        private static int nativeColor(int plain,int tinted,float weight,int tint,boolean top,int y){
+            float height=1+.22F*Math.max(-1,Math.min(1,(y-64)/64F));
+            float direct=.62F*(top?1:.613F),factor=height*(top?1:.82F);
+            float red=nativeChannel(plain,tinted,tint,weight,16)*(.34F*.74F+direct*1.14F)*factor;
+            float green=nativeChannel(plain,tinted,tint,weight,8)*(.34F*.86F+direct)*factor;
+            float blue=nativeChannel(plain,tinted,tint,weight,0)*(.34F*1.18F+direct*.8F)*factor;
+            float l=.2126F*red+.7152F*green+.0722F*blue;
+            return 0xFF000000|(encodeNative((l+(red-l)*1.35F)*1.16F)<<16)
+                |(encodeNative((l+(green-l)*1.35F)*1.16F)<<8)|encodeNative((l+(blue-l)*1.35F)*1.16F);
+        }
+
+        private static float nativeChannel(int plain,int tinted,int tint,float weight,int shift){
+            return GPU_LINEAR[(plain>>>shift)&255]*(1-weight)+GPU_LINEAR[(tinted>>>shift)&255]*GPU_LINEAR[(tint>>>shift)&255]*weight;
+        }
+        private static int encodeNative(float c){
+            c=Math.max(0,Math.min(1,c));
+            return Math.round(255*(c<=.0031308F?c*12.92F:1.055F*(float)Math.pow(c,1/2.4)-.055F));
         }
 
         private static boolean nativeQuad(it.unimi.dsi.fastutil.floats.FloatArrayList mesh,int maxFaces,

@@ -176,6 +176,12 @@ try:
     known,unknown=pixel(20,20),pixel(100,20)
     assert known[0]>100 and known[3]==255 and unknown[3]==0,(known,unknown)
     print("Heightfield GPU fixture:",known,unknown)
+    for i in range(0,len(columns),4): columns[i]=columns[i+1]=columns[i+2]=0.21404114
+    texture(0,0x0DE1,128,400,columns)
+    triangle(128)
+    mid=pixel(20,20)
+    assert 90<mid[0]<170 and 90<mid[1]<170 and 90<mid[2]<170 and mid[3]==255,mid
+    print("Linear albedo lighting fixture:",mid)
     use(0);delete_program(p)
 
     p=program("LegacyGpuVolume")

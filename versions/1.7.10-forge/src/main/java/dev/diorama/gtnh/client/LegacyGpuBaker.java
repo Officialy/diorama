@@ -139,12 +139,19 @@ final class LegacyGpuBaker {
     private static final String VERTEX = "#version 150\nvoid main(){vec2 p=vec2((gl_VertexID==1)?3.0:-1.0,(gl_VertexID==2)?3.0:-1.0);gl_Position=vec4(p,0,1);}";
     private static final String FRAGMENT = "#version 150\nout vec4 outColor;\n"
         + "uniform sampler2D columns;uniform vec2 pitch;uniform float offset;uniform float top;"
+        + "vec3 encode(vec3 c){c=clamp(c,0.0,1.0);return mix(c*12.92,1.055*pow(c,vec3(1.0/2.4))-0.055,step(vec3(0.0031308),c));}"
+        + "vec3 grade(vec3 c){float l=dot(c,vec3(0.2126,0.7152,0.0722));return encode((vec3(l)+(c-vec3(l))*1.35)*1.16);}"
+        + "vec3 shade(vec3 c,bool face,float y,float sky){vec3 lit=vec3(0.74,0.86,1.18)*0.34*(1.0-0.85*(1.0-(0.15+0.85*sky)))+vec3(1.14,1.0,0.8)*0.62*(face?1.0:0.613);"
+        + "lit*=1.0+0.22*clamp((y-64.0)/64.0,-1.0,1.0);return grade(c*lit*(face?1.0:0.82));}"
         + "void main(){int x=int(gl_FragCoord.x);float v=gl_FragCoord.y;"
         + "float y=top+0.0001;float k=pitch.y/pitch.x;float z=offset+(v+y*pitch.y)/pitch.x;"
         + "for(int i=0;i<400;i++){int row=int(floor(z));if(y<0.0||row<0||row>=400)break;"
         + "vec4 c=texelFetch(columns,ivec2(x,row),0);if(c.a<-1.5){outColor=vec4(0);return;}"
         + "float dy=max(fract(z)/k,0.0001);float bottom=max(0.0,y-dy);"
-        + "if(c.a>0.0&&c.a>=bottom){outColor=vec4(c.rgb*(c.a>y?0.68:0.95),1);return;}"
+        + "if(c.a>0.0&&c.a>=bottom){bool face=c.a<=y;float hit=face?c.a:y;float sky=1.0;"
+        + "for(int s=1;s<=4;s++){int rz=row-s;if(rz<0)break;float h=texelFetch(columns,ivec2(x,rz),0).a;"
+        + "if(h>hit+float(s)*0.8)sky-=0.125;}"
+        + "outColor=vec4(shade(c.rgb,face,hit,sky),1);return;}"
         + "y-=dy+0.0001;z-=(dy+0.0001)*k;}outColor=vec4(0);}";
 
     private LegacyGpuBaker() {}
