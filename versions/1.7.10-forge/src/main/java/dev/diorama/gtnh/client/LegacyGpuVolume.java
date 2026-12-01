@@ -44,8 +44,8 @@ final class LegacyGpuVolume {
     private static final int[] cachedTextures=new int[5],allocatedHeights=new int[5];
     private static int cachedFbo, allocatedDepth;
     private static final AtomicLong UPLOAD_BYTES=new AtomicLong(), ALLOCATIONS=new AtomicLong();
-    private static final String VERTEX = "#version 130\nvoid main(){gl_Position=gl_Vertex;}";
-    private static final String FRAGMENT = "#version 130\n"
+    private static final String VERTEX = "#version 150\nvoid main(){vec2 p=vec2((gl_VertexID==1)?3.0:-1.0,(gl_VertexID==2)?3.0:-1.0);gl_Position=vec4(p,0,1);}";
+    private static final String FRAGMENT = "#version 150\n"
         + "uniform usampler3D voxels; uniform sampler2D palette; uniform sampler2D tints; uniform sampler2D shapes;"
         + "uniform float top; uniform float offset; uniform vec2 pitch; uniform int samples; out vec4 outColor;"
         + "vec4 pal(int id,int plane){return texelFetch(palette,ivec2(id%256,id/256+plane*128),0);}"
@@ -229,7 +229,7 @@ final class LegacyGpuVolume {
 
     private static int @Nullable [] bake(short[] voxels,float[] palette,float[] tints,float[] shapes,int top,float offset,
         CompletableFuture<int[]> future, boolean four) {
-        if (!GLContext.getCapabilities().OpenGL30 || GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM)!=0
+        if (!GLContext.getCapabilities().OpenGL32
             || GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING)!=0
             || GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING)!=0
             || GL11.glGetInteger(GL12.GL_MAX_3D_TEXTURE_SIZE)<400
@@ -241,10 +241,10 @@ final class LegacyGpuVolume {
             old3d[i]=GL11.glGetInteger(GL12.GL_TEXTURE_BINDING_3D);}
         GL13.glActiveTexture(active);
         int fbo=0;
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-        GL11.glPushClientAttrib(GL11.GL_CLIENT_PIXEL_STORE_BIT);
+        int[] state=LegacyGpuBaker.saveDrawState();
         try {
             if(program==0||!GL20.glIsProgram(program))program=LegacyGpuBaker.shaderProgram(VERTEX,FRAGMENT);
+            LegacyGpuBaker.prepareDrawState();
             GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT,2);
             GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH,0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS,0);
@@ -289,7 +289,7 @@ final class LegacyGpuVolume {
                 throw new IllegalStateException("GPU voxel framebuffer incomplete");
             GL11.glDrawBuffer(GL30.GL_COLOR_ATTACHMENT0);GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
             GL11.glViewport(0,0,edge,edge);GL11.glDisable(GL11.GL_DEPTH_TEST);GL11.glDisable(GL11.GL_BLEND);
-            GL11.glDisable(GL11.GL_ALPHA_TEST);GL11.glDisable(GL11.GL_SCISSOR_TEST);GL11.glDisable(GL11.GL_CULL_FACE);
+            GL11.glDisable(GL11.GL_SCISSOR_TEST);GL11.glDisable(GL11.GL_CULL_FACE);
             GL11.glColorMask(true,true,true,true);GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB);
             for(int i=1;i<4;i++){GL13.glActiveTexture(GL13.GL_TEXTURE0+i);GL11.glBindTexture(GL11.GL_TEXTURE_2D,textures[i]);}
             GL20.glUseProgram(program);
@@ -299,8 +299,7 @@ final class LegacyGpuVolume {
             GL20.glUniform2f(GL20.glGetUniformLocation(program,"pitch"),(float)Projection.sin(),(float)Projection.cos());
             GL20.glUniform1i(GL20.glGetUniformLocation(program,"samples"),four?4:1);
             GL20.glUniform1i(GL20.glGetUniformLocation(program,"depthLighting"),Boolean.parseBoolean(System.getProperty("diorama.gpuDepthLighting","true"))?1:0);
-            GL11.glBegin(GL11.GL_QUADS);
-            GL11.glVertex2f(-1,-1);GL11.glVertex2f(1,-1);GL11.glVertex2f(1,1);GL11.glVertex2f(-1,1);GL11.glEnd();
+            LegacyGpuBaker.drawTriangle();
             GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT,4);GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH,0);
             GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS,0);GL11.glPixelStorei(GL11.GL_PACK_SKIP_PIXELS,0);
             if (GLContext.getCapabilities().OpenGL32 && readFence == null) {
@@ -337,7 +336,7 @@ final class LegacyGpuVolume {
             if(failed){if(cachedFbo!=0)GL30.glDeleteFramebuffers(cachedFbo);cachedFbo=0;
                 for(int i=0;i<textures.length;i++){if(textures[i]!=0)GL11.glDeleteTextures(textures[i]);textures[i]=0;allocatedHeights[i]=0;}
                 allocatedDepth=0;}
-            GL11.glPopClientAttrib();GL11.glPopAttrib();
+            LegacyGpuBaker.restoreDrawState(state);
             for(int i=0;i<4;i++){GL13.glActiveTexture(GL13.GL_TEXTURE0+i);
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D,old2d[i]);GL11.glBindTexture(GL12.GL_TEXTURE_3D,old3d[i]);}
             GL13.glActiveTexture(active);

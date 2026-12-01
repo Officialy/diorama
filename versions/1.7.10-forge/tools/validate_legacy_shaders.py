@@ -36,7 +36,8 @@ config = P()
 attributes = (I*13)(0x3033,1,0x3040,8,0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3038)
 assert choose_config(display,attributes,C.byref(config),1,C.byref(n)) and n.value
 surface = make_surface(display,config,(I*5)(0x3057,512,0x3056,512,0x3038))
-context = make_context(display,config,None,(I*7)(0x3098,3,0x30FB,3,0x30FD,2,0x3038))
+core=os.environ.get("DIORAMA_GL_CORE")=="1"
+context = make_context(display,config,None,(I*7)(0x3098,3,0x30FB,3,0x30FD,1 if core else 2,0x3038))
 assert surface and context and make_current(display,surface,surface,context), "Compatibility context unavailable"
 gl = lambda name, result, *args: fn(GL,"gl"+name,result,*args)
 print("OpenGL:",gl("GetString",C.c_char_p,U)(0x1F02).decode(),
@@ -134,6 +135,15 @@ def uniforms(p,values):
         elif isinstance(value,int): uniform_i(loc,value)
         else: uniform_f(loc,value)
 
+vao=U()
+gl('GenVertexArrays',None,I,C.POINTER(U))(1,C.byref(vao))
+gl('BindVertexArray',None,U)(vao.value)
+
+def triangle(size):
+    viewport(0,0,size,size)
+    gl('DrawArrays',None,U,I,I)(4,0,3)
+    assert get_error()==0,'Core triangle draw error'
+
 def quad(size):
     viewport(0,0,size,size)
     begin(7)
@@ -150,7 +160,8 @@ def pixel(x,y):
     return tuple(out)
 
 try:
-    for cap in (0x0BE2,0x0B71,0x0BC0,0x0C11,0x0B44): disable(cap)
+    for cap in (0x0BE2,0x0B71,0x0C11,0x0B44): disable(cap)
+    if not core: disable(0x0BC0)
     pitch=(0.7660444431,0.6427876097)
     p=program("LegacyGpuBaker")
     columns=(F*(128*400*4))()
@@ -161,7 +172,7 @@ try:
             columns[i+3]=16 if x<64 else -2
     texture(0,0x0DE1,128,400,columns)
     uniforms(p,{"columns":0,"pitch":pitch,"offset":0.0})
-    quad(128)
+    triangle(128)
     known,unknown=pixel(20,20),pixel(100,20)
     assert known[0]>100 and known[3]==255 and unknown[3]==0,(known,unknown)
     print("Heightfield GPU fixture:",known,unknown)
@@ -183,29 +194,30 @@ try:
     texture(2,0x0DE1,512,400,tints)
     texture(3,0x0DE1,32,2,shapes)
     uniforms(p,{"voxels":0,"palette":1,"tints":2,"shapes":3,"top":1.0,"offset":0.0,"pitch":pitch,"samples":1})
-    quad(512)
+    triangle(512)
     known,unknown=pixel(32,24),pixel(400,24)
     assert known[0]>100 and known[3]==255 and unknown[3]==0,(known,unknown)
     uniforms(p,{"samples":4})
-    quad(512)
+    triangle(512)
     assert pixel(32,24)[3]==255 and pixel(400,24)[3]==0
     uniforms(p,{"samples":1,"depthLighting":1})
-    quad(512)
+    triangle(512)
     lit=pixel(32,24)
     assert lit[0]>100 and lit[3]==255 and pixel(400,24)[3]==0,(lit,pixel(400,24))
     print("Voxel GPU fixture:",known,unknown,"four-sample and depth lighting coverage",lit)
     use(0);delete_program(p)
 
-    p=program("LegacyFogShader")
-    texture(0,0x0DE1,1,1,(F*4)(1,1,1,1))
-    uniforms(p,{"terrain":0,"origin":(0.0,0.0),"units":128.0,"seconds":0.0,"cave":0.0,"masked":0.0})
-    quad(64)
-    assert pixel(20,20)[3]==255
-    uniforms(p,{"masked":1.0})
-    quad(64)
-    assert pixel(20,20)[3]==0
-    print("Fog shader fixture: opaque unexplored cloud and clear fully known mask")
-    use(0);delete_program(p)
+    if not core:
+        p=program("LegacyFogShader")
+        texture(0,0x0DE1,1,1,(F*4)(1,1,1,1))
+        uniforms(p,{"terrain":0,"origin":(0.0,0.0),"units":128.0,"seconds":0.0,"cave":0.0,"masked":0.0})
+        quad(64)
+        assert pixel(20,20)[3]==255
+        uniforms(p,{"masked":1.0})
+        quad(64)
+        assert pixel(20,20)[3]==0
+        print("Fog shader fixture: opaque unexplored cloud and clear fully known mask")
+        use(0);delete_program(p)
 finally:
     for t in textures: delete_textures(1,C.byref(t))
     make_current(display,None,None,None)

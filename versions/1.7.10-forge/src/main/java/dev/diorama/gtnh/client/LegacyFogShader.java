@@ -68,7 +68,7 @@ final class LegacyFogShader {
     private LegacyFogShader() {}
 
     static void begin(double x,double y,double w,double h) {
-        collecting = !failed && LegacyGpuBaker.backendAvailable() && ClientMinimap.options().fog && ClientMinimap.options().volumetricFog
+        collecting = !failed && LegacyGpuBaker.legacyFogAvailable() && ClientMinimap.options().fog && ClientMinimap.options().volumetricFog
             && w>0 && h>0;
         if (!collecting) return;
         left=x;top=y;width=w;height=h;
@@ -137,7 +137,7 @@ final class LegacyFogShader {
     private static int clamp(int n){return Math.max(0,Math.min(MASK-1,n));}
 
     private static void render(double u,double v,double unit,boolean cave){
-        if(!LegacyGpuBaker.backendAvailable() || !GLContext.getCapabilities().OpenGL21 || GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM)!=0
+        if(!LegacyGpuBaker.legacyFogAvailable() || !GLContext.getCapabilities().OpenGL21 || GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM)!=0
             || GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING)!=0)return;
         int active=GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         GL13.glActiveTexture(GL13.GL_TEXTURE0);

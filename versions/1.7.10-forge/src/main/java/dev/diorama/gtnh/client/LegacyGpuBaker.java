@@ -2,6 +2,7 @@ package dev.diorama.gtnh.client;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -41,6 +42,11 @@ final class LegacyGpuBaker {
     private static long nextBackendCheck;
     private static java.lang.reflect.Method shaderPackCheck;
     private static boolean shaderPackLookup;
+    private static java.lang.reflect.Method foreignBegin,foreignEnd;
+    private static boolean foreignLookup;
+    private static boolean coreProfile;
+    private static int triangleVao;
+    static boolean legacyFogAvailable(){return backendAllowed&&!coreProfile;}
     private static long previousFrame;
     private static int slowFrames,frameSequence;
 
@@ -51,30 +57,40 @@ final class LegacyGpuBaker {
     private static void checkBackend(){
         long now=System.nanoTime();if(now-nextBackendCheck<0)return;nextBackendCheck=now+1_000_000_000L;
         try{
-            if(!GLContext.getCapabilities().OpenGL21){backendAllowed=false;backendStatus="OpenGL 2.1 unavailable";return;}
-            if(GLContext.getCapabilities().OpenGL32&&(GL11.glGetInteger(org.lwjgl.opengl.GL32.GL_CONTEXT_PROFILE_MASK)
-                &org.lwjgl.opengl.GL32.GL_CONTEXT_COMPATIBILITY_PROFILE_BIT)==0){backendAllowed=false;backendStatus="core profile: CPU fallback";return;}
+            if(!GLContext.getCapabilities().OpenGL32){backendAllowed=false;backendStatus="OpenGL 3.2 unavailable";return;}
+            coreProfile=(GL11.glGetInteger(org.lwjgl.opengl.GL32.GL_CONTEXT_PROFILE_MASK)
+                &org.lwjgl.opengl.GL32.GL_CONTEXT_CORE_PROFILE_BIT)!=0;
+            if(cpw.mods.fml.common.Loader.isModLoaded("angelica")&&!foreignLookup){
+                foreignLookup=true;
+                try{
+                    Class<?> gl=Class.forName("com.gtnewhorizons.angelica.glsm.GLStateManager",false,LegacyGpuBaker.class.getClassLoader());
+                    foreignBegin=gl.getMethod("beginForeignDraw");foreignEnd=gl.getMethod("endForeignDraw");
+                }catch(ReflectiveOperationException unavailable){foreignBegin=null;foreignEnd=null;}
+            }
+            if(coreProfile&&cpw.mods.fml.common.Loader.isModLoaded("angelica")&&foreignBegin==null){
+                backendAllowed=false;backendStatus="Angelica foreign draw API unavailable";return;
+            }
             if(cpw.mods.fml.common.Loader.isModLoaded("angelica")&&!Boolean.getBoolean("diorama.forceAngelicaGpu")){
                 if(!shaderPackLookup){shaderPackLookup=true;try{
                     shaderPackCheck=Class.forName("com.gtnewhorizons.angelica.api.shaders.ShaderPacks",false,LegacyGpuBaker.class.getClassLoader()).getMethod("isInUse");
                 }catch(ReflectiveOperationException unavailable){shaderPackCheck=null;}}
                 if(shaderPackCheck==null||Boolean.TRUE.equals(shaderPackCheck.invoke(null))){backendAllowed=false;backendStatus="Angelica shaderpack/API: CPU fallback";return;}
             }
-            backendAllowed=true;backendStatus="compatible context";
+            backendAllowed=true;backendStatus=coreProfile?"core profile: GPU triangle":"compatibility profile: GPU triangle";
         }catch(ReflectiveOperationException|RuntimeException|LinkageError unavailable){backendAllowed=false;backendStatus="GL/Angelica check failed: CPU fallback";}
     }
-    private static final String VERTEX = "#version 120\nvoid main(){gl_Position=gl_Vertex;}";
-    private static final String FRAGMENT = "#version 120\n"
+    private static final String VERTEX = "#version 150\nvoid main(){vec2 p=vec2((gl_VertexID==1)?3.0:-1.0,(gl_VertexID==2)?3.0:-1.0);gl_Position=vec4(p,0,1);}";
+    private static final String FRAGMENT = "#version 150\nout vec4 outColor;\n"
         + "uniform sampler2D columns; uniform vec2 pitch; uniform float offset;\n"
         + "void main(){float u=floor(gl_FragCoord.x); float v=gl_FragCoord.y;"
         + "float previous=-1.0; for(int i=256;i>=0;i--){float y=float(i);"
         + "float z=floor(offset+(v+y*pitch.y)/pitch.x);"
         + "if(z<0.0||z>=400.0)break;"
-        + "vec4 c=texture2D(columns,vec2((u+0.5)/128.0,(z+0.5)/400.0));"
-        + "if(c.a<-1.5){gl_FragColor=vec4(0.0);return;}"
+        + "vec4 c=texture(columns,vec2((u+0.5)/128.0,(z+0.5)/400.0));"
+        + "if(c.a<-1.5){outColor=vec4(0.0);return;}"
         + "if(c.a>0.0&&y<=c.a){float side=previous>0.0&&c.a-previous>1.5?0.68:0.95;"
-        + "gl_FragColor=vec4(c.rgb*side,1.0);return;}previous=c.a;}"
-        + "gl_FragColor=vec4(0.0);}";
+        + "outColor=vec4(c.rgb*side,1.0);return;}previous=c.a;}"
+        + "outColor=vec4(0.0);}";
 
     private LegacyGpuBaker() {}
 
@@ -129,16 +145,78 @@ final class LegacyGpuBaker {
         else slowFrames=Math.max(0,slowFrames-1);
         previousFrame=now;frameSequence++;
         FutureTask<int[]> task=PENDING.getAndSet(null);
-        if(task!=null&&!task.isCancelled()){
-            if(backendAllowed)task.run();else task.cancel(false);
+        boolean foreign=false;
+        try{
+            if(foreignBegin!=null){foreignBegin.invoke(null);foreign=true;}
+            if(task!=null&&!task.isCancelled()){
+                if(backendAllowed)task.run();else task.cancel(false);
+            }
+            boolean paced=slowFrames>=3&&!RenderBenchmark.active()&&(frameSequence&3)!=0;
+            LegacyGpuVolume.frame(backendAllowed&&task==null&&!paced);
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError failure){
+            if(task!=null)task.cancel(false);
+            backendAllowed=false;backendStatus="foreign GL draw failed";
+            LOG.warn("GPU submission failed",failure);
+        }finally{
+            if(foreign)try{foreignEnd.invoke(null);}catch(ReflectiveOperationException|RuntimeException failure){
+                backendAllowed=false;backendStatus="foreign GL restore failed";
+            }
         }
-        boolean paced=slowFrames>=3&&!RenderBenchmark.active()&&(frameSequence&3)!=0;
-        LegacyGpuVolume.frame(backendAllowed&&task==null&&!paced);
     }
 
     static String stats() {
         return new StringBuilder(ClientMinimap.options().gpuPreview ? "enabled" : "off").append(", completed=").append(COMPLETED.get())
             .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed).toString();
+    }
+
+    // Explicit state snapshot: attribute stacks and fixed-function alpha test are invalid in core GL.
+    private static final int[] CAPS={GL11.GL_DEPTH_TEST,GL11.GL_BLEND,GL11.GL_SCISSOR_TEST,GL11.GL_CULL_FACE,
+        GL11.GL_STENCIL_TEST,GL11.GL_COLOR_LOGIC_OP,GL11.GL_DITHER,GL30.GL_FRAMEBUFFER_SRGB,GL30.GL_RASTERIZER_DISCARD};
+    private static final int[] STORE={GL11.GL_PACK_ALIGNMENT,GL11.GL_PACK_ROW_LENGTH,GL11.GL_PACK_SKIP_ROWS,
+        GL11.GL_PACK_SKIP_PIXELS,GL11.GL_PACK_SWAP_BYTES,GL11.GL_UNPACK_ALIGNMENT,GL11.GL_UNPACK_ROW_LENGTH,
+        GL11.GL_UNPACK_SKIP_ROWS,GL11.GL_UNPACK_SKIP_PIXELS,GL11.GL_UNPACK_SWAP_BYTES,
+        GL12.GL_UNPACK_IMAGE_HEIGHT,GL12.GL_UNPACK_SKIP_IMAGES};
+    private static final IntBuffer QUERY=BufferUtils.createIntBuffer(16);
+    private static final ByteBuffer FLAGS=BufferUtils.createByteBuffer(16);
+
+    static int[] saveDrawState(){
+        int[] state=new int[10+CAPS.length+STORE.length];
+        state[0]=GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+        state[1]=GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+        QUERY.clear();GL11.glGetInteger(GL11.GL_VIEWPORT,QUERY);
+        for(int i=0;i<4;i++)state[2+i]=QUERY.get(i);
+        FLAGS.clear();GL11.glGetBoolean(GL11.GL_COLOR_WRITEMASK,FLAGS);
+        for(int i=0;i<4;i++)if(FLAGS.get(i)!=0)state[6]|=1<<i;
+        QUERY.clear();GL11.glGetInteger(GL11.GL_POLYGON_MODE,QUERY);
+        state[7]=QUERY.get(0);state[8]=QUERY.get(1);
+        state[9]=!coreProfile&&GL11.glIsEnabled(GL11.GL_ALPHA_TEST)?1:0;
+        for(int i=0;i<CAPS.length;i++)state[10+i]=GL11.glIsEnabled(CAPS[i])?1:0;
+        for(int i=0;i<STORE.length;i++)state[10+CAPS.length+i]=GL11.glGetInteger(STORE[i]);
+        return state;
+    }
+
+    static void prepareDrawState(){
+        for(int cap:CAPS)GL11.glDisable(cap);
+        if(!coreProfile)GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glPolygonMode(GL11.GL_FRONT_AND_BACK,GL11.GL_FILL);
+        GL11.glColorMask(true,true,true,true);
+    }
+
+    static void restoreDrawState(int[] state){
+        GL20.glUseProgram(state[0]);GL30.glBindVertexArray(state[1]);
+        GL11.glViewport(state[2],state[3],state[4],state[5]);
+        GL11.glColorMask((state[6]&1)!=0,(state[6]&2)!=0,(state[6]&4)!=0,(state[6]&8)!=0);
+        if(coreProfile||state[7]==state[8])GL11.glPolygonMode(GL11.GL_FRONT_AND_BACK,state[7]);
+        else{GL11.glPolygonMode(GL11.GL_FRONT,state[7]);GL11.glPolygonMode(GL11.GL_BACK,state[8]);}
+        if(!coreProfile){if(state[9]!=0)GL11.glEnable(GL11.GL_ALPHA_TEST);else GL11.glDisable(GL11.GL_ALPHA_TEST);}
+        for(int i=0;i<CAPS.length;i++){if(state[10+i]!=0)GL11.glEnable(CAPS[i]);else GL11.glDisable(CAPS[i]);}
+        for(int i=0;i<STORE.length;i++)GL11.glPixelStorei(STORE[i],state[10+CAPS.length+i]);
+    }
+
+    static void drawTriangle(){
+        if(triangleVao==0||!GL30.glIsVertexArray(triangleVao))triangleVao=GL30.glGenVertexArrays();
+        GL30.glBindVertexArray(triangleVao);
+        GL11.glDrawArrays(GL11.GL_TRIANGLES,0,3);
     }
 
     static int shaderProgram(String vertex, String fragment) {
@@ -175,7 +253,7 @@ final class LegacyGpuBaker {
     }
 
     private static int @Nullable [] bake(float[] data, float offset) {
-        if (!GLContext.getCapabilities().OpenGL30 || GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM) != 0
+        if (!GLContext.getCapabilities().OpenGL32
             || GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING) != 0
             || GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING) != 0) return null;
         int draw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
@@ -185,10 +263,10 @@ final class LegacyGpuBaker {
         int previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         GL13.glActiveTexture(active);
         int fbo = 0, input = 0, output = 0;
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-        GL11.glPushClientAttrib(GL11.GL_CLIENT_PIXEL_STORE_BIT);
+        int[] state=saveDrawState();
         try {
-            if (program == 0) program = shaderProgram(VERTEX, FRAGMENT);
+            if (program == 0||!GL20.glIsProgram(program)) program = shaderProgram(VERTEX, FRAGMENT);
+            prepareDrawState();
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             input = GL11.glGenTextures();
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, input);
@@ -218,7 +296,6 @@ final class LegacyGpuBaker {
             GL11.glViewport(0, 0, SIZE, SIZE);
             GL11.glDisable(GL11.GL_DEPTH_TEST);
             GL11.glDisable(GL11.GL_BLEND);
-            GL11.glDisable(GL11.GL_ALPHA_TEST);
             GL11.glDisable(GL11.GL_SCISSOR_TEST);
             GL11.glDisable(GL11.GL_CULL_FACE);
             GL11.glColorMask(true, true, true, true);
@@ -228,9 +305,7 @@ final class LegacyGpuBaker {
             GL20.glUniform1i(GL20.glGetUniformLocation(program, "columns"), 0);
             GL20.glUniform2f(GL20.glGetUniformLocation(program, "pitch"), (float) Projection.sin(), (float) Projection.cos());
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "offset"), offset);
-            GL11.glBegin(GL11.GL_QUADS);
-            GL11.glVertex2f(-1,-1); GL11.glVertex2f(1,-1); GL11.glVertex2f(1,1); GL11.glVertex2f(-1,1);
-            GL11.glEnd();
+            drawTriangle();
             if(pixelStaging==null)pixelStaging=BufferUtils.createByteBuffer(SIZE*SIZE*4);
             ByteBuffer result=pixelStaging;result.clear();
             GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 4);
@@ -258,8 +333,7 @@ final class LegacyGpuBaker {
             if (fbo != 0) GL30.glDeleteFramebuffers(fbo);
             if (input != 0) GL11.glDeleteTextures(input);
             if (output != 0) GL11.glDeleteTextures(output);
-            GL11.glPopClientAttrib();
-            GL11.glPopAttrib();
+            restoreDrawState(state);
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousTexture);
             GL13.glActiveTexture(active);
