@@ -34,6 +34,7 @@ public final class TerrainPreviewProbe {
             highResolution();
             gpuColumns();
             gpuVolume();
+            nativeFaces();
             patchBake();
             caveBake();
             partialAppearanceBake();
@@ -51,6 +52,19 @@ public final class TerrainPreviewProbe {
         System.out.println(
             "PASS bounded terrain preview: " + assertions
                 + " assertions; numeric identity/bounds/detachment, fail-closed style, full/patch surface and fixed-cut cave canonical ABGR bake; native capture/screen/epoch acceptance UNTESTED");
+    }
+
+    private static void nativeFaces(){
+        PreparedBlockLooks looks=table();
+        TerrainPreview.Work partial=TerrainPreview.prepareExtended(looks,looks.session(),KEY,new ChunkSnapshot[]{snapshot(looks,0,0,true)});
+        require(partial.nativeFaces(32768)==null,"native faces do not expose incomplete ray span");
+        ChunkSnapshot[] floor=new ChunkSnapshot[8*12];
+        for(int i=0;i<floor.length;i++)floor[i]=snapshot(looks,i%8,i/8,true);
+        TerrainPreview.Work complete=TerrainPreview.prepareExtended(looks,looks.session(),KEY,floor);
+        float[] mesh=complete.nativeFaces(32768);
+        require(mesh!=null&&mesh.length>0&&mesh.length%36==0,"direct block faces produce bounded triangle geometry");
+        require(mesh[2]>0&&mesh[3]==0&&mesh[4]==0&&mesh[5]==1,"native face retains red block material");
+        require(complete.nativeFaces(1)==null,"native face budget falls back instead of truncating coverage");
     }
 
     private static void gpuVolume() {

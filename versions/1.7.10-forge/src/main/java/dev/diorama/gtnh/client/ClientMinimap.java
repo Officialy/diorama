@@ -91,7 +91,7 @@ public final class ClientMinimap {
     private float[] sunTint, shadowTint;
     private int centerX, centerZ;
     private long textureGeneration;
-    private int vectorTiles,rasterTiles;
+    private int vectorTiles,rasterTiles,nativeTiles;
     private int activeBakes;
     private long completedBakes, provisionalBakes, coarseBakes, bakeSequence;
     private @Nullable ProbeGlState drawing;
@@ -836,6 +836,7 @@ public final class ClientMinimap {
         if (oldest == null || victim == null) return false;
         cache.remove(victim);
         oldest.cancelVector();
+        oldest.cancelNative();
         LegacyGpuBaker.releaseResident(oldest.residentTicket);
         if (detail && !victim.isCave() && options.history > 0) {
             int[] confirmed = oldest.coarseShown || oldest.gpuApproximate ? oldest.confirmedPixels : oldest.pixels;
@@ -961,6 +962,7 @@ public final class ClientMinimap {
         textureGeneration++;
         for (CachedTile entry : released) {
             entry.cancelVector();
+            entry.cancelNative();
             if (entry.texture == null) continue;
             if (drawing != null) entry.release(drawing);
             else try (ProbeGlState state = new ProbeGlState()) {
@@ -1172,7 +1174,27 @@ public final class ClientMinimap {
     static String vectorStatus() {
         ClientMinimap hud=installed;
         return hud==null?"SVG paths":new StringBuilder("SVG paths: ").append(hud.vectorTiles)
-            .append(" tiles | raster fallback: ").append(hud.rasterTiles).append(" | ").append(LegacyVectorRenderer.stats()).toString();
+            .append(" tiles | native faces: ").append(hud.nativeTiles).append(" | raster fallback: ").append(hud.rasterTiles).append(" | ").append(LegacyVectorRenderer.stats()).toString();
+    }
+
+    /** Native face jobs share the small vector worker queue but do not consume a baked raster. */
+    private float @Nullable [] nativeVector(TileKey key,CachedTile tile){
+        if(window==null||key.isCave()||key.lod()!=0||!window.hasReady(key))return null;
+        if(tile.nativeRevision!=tile.revision){
+            tile.cancelNative();
+            try{
+                TerrainPreview.Work work=window.prepare(key);
+                tile.nativeJob=VECTOR_WORKER.submit(()->work.nativeFaces(32768));
+                tile.nativeRevision=tile.revision;
+            }catch(RejectedExecutionException busy){return null;}
+        }
+        if(tile.nativeJob!=null&&tile.nativeJob.isDone()){
+            try{tile.faces=tile.nativeJob.get();}
+            catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+            catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException failed){LOG.debug("Native vector fallback",failed);}
+            finally{tile.nativeJob=null;}
+        }
+        return tile.faces;
     }
 
     /** Submit only immutable baked rasters to the independent, bounded vector worker. */
@@ -1272,13 +1294,15 @@ public final class ClientMinimap {
             LegacyFogShader.begin(0,0,screen.mapWidth(),screen.mapHeight());
             LegacyVectorRenderer.beginFrame();
             int vectorBudget=SVG_FRAME_PATHS;
-            vectorTiles=rasterTiles=0;
+            vectorTiles=rasterTiles=nativeTiles=0;
             for (TileKey key : keys) {
                 if (key.layer() != drawnLayer) continue;
                 MapViewportController.Tile part = view.clip(key);
                 if (part == null) continue;
                 CachedTile tile = tileFor(key);
-                if (tile == null || tile.pixels == null && displayTexture(tile,mc)<=0) continue;
+                if (tile == null) continue;
+                boolean nativeMode=options.svg&&options.nativeVector&&!mc.gameSettings.anaglyph&&preferred==0;
+                if(tile.pixels==null&&displayTexture(tile,mc)<=0&&!nativeMode)continue;
                 tile.lastViewed = ++viewSequence;
                 if (preferred == 1 && key.lod() == 0) {
                     CachedTile parent = overviews.get(key.parent());
@@ -1287,6 +1311,15 @@ public final class ClientMinimap {
                         continue;
                 }
                 if (!mapCurrent(mc, screen, shown, shownTextures, drawnLayer)) return;
+                if(nativeMode&&vectorBudget>0){
+                    float[] faces=nativeVector(key,tile);
+                    if(faces!=null&&faces.length>0&&faces.length/36<=vectorBudget
+                        &&LegacyVectorRenderer.draw(faces,part,screen.mapWidth(),screen.mapHeight())){
+                        vectorBudget-=faces.length/36;nativeTiles++;
+                        LegacyFogShader.cover(tile.pixels,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
+                        continue;
+                    }
+                }
                 if(options.svg && !mc.gameSettings.anaglyph && vectorBudget>0) {
                     int[] paths=vector(tile);
                     if(paths!=null&&paths.length/5<=vectorBudget) {
@@ -1535,6 +1568,14 @@ public final class ClientMinimap {
         private int[] pixels, uploaded;
         private int @Nullable [] vectorSource,paths;
         private @Nullable Future<int[]> vectorJob;
+        private @Nullable Future<float[]> nativeJob;
+        private float @Nullable [] faces;
+        private long nativeRevision=-1;
+        private void cancelNative(){
+            if(nativeJob!=null){nativeJob.cancel(false);VECTOR_WORKER.purge();}
+            if(faces!=null)LegacyVectorRenderer.forget(faces);
+            nativeJob=null;faces=null;nativeRevision=-1;
+        }
 
         private void cancelVector() {
             if(vectorJob!=null){vectorJob.cancel(false);VECTOR_WORKER.purge();}

@@ -51,7 +51,7 @@ final class MinimapOptionsScreen extends GuiScreen {
             case 11 -> I18n.format(LABEL + ".volumetric",state(options.volumetricFog));
             case 12 -> I18n.format(LABEL + ".hd",state(options.highResolution));
             case 14 -> "Rendering / performance";
-            case 15 -> options.svg ? "Map renderer: SVG paths" : "Map renderer: Raster";
+            case 15 -> options.svg ? options.nativeVector ? "Map renderer: Native faces" : "Map renderer: SVG paths" : "Map renderer: Raster";
             case 13 -> I18n.format(LABEL + (advanced ? ".basic" : ".advanced"));
             default -> I18n.format("gui.done");
         };
@@ -80,7 +80,9 @@ final class MinimapOptionsScreen extends GuiScreen {
             case 10 -> options.beams = !options.beams;
             case 11 -> options.volumetricFog = !options.volumetricFog;
             case 12 -> options.highResolution = !options.highResolution;
-            case 15 -> options.svg = !options.svg;
+            case 15 -> {if(!options.svg){options.svg=true;options.nativeVector=false;}
+                else if(!options.nativeVector)options.nativeVector=true;
+                else{options.svg=false;options.nativeVector=false;}}
             case 14 -> {
                 mc.displayGuiScreen(new RenderSettingsScreen(parent, this));
                 return;

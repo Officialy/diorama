@@ -20,6 +20,7 @@ final class MinimapOptions {
     boolean fog = Boolean.parseBoolean(System.getProperty("diorama.mapFog", "true"));
     boolean smoothZoom = Boolean.getBoolean("diorama.smoothZoom");
     boolean svg = Boolean.getBoolean("diorama.svgMode");
+    boolean nativeVector=Boolean.getBoolean("diorama.nativeVector");
     boolean worldWaypoints = Boolean.parseBoolean(System.getProperty("diorama.worldWaypoints", "true"));
     boolean deathWaypoints = Boolean.parseBoolean(System.getProperty("diorama.deathWaypoints", "true"));
     boolean radar = Boolean.getBoolean("diorama.entityRadar");
@@ -77,6 +78,7 @@ final class MinimapOptions {
         fog = Boolean.parseBoolean(props.getProperty("fog", Boolean.toString(fog)));
         smoothZoom = Boolean.parseBoolean(props.getProperty("smoothZoom", Boolean.toString(smoothZoom)));
         svg = Boolean.parseBoolean(props.getProperty("svg",Boolean.toString(svg)));
+        nativeVector=Boolean.parseBoolean(props.getProperty("nativeVector",Boolean.toString(nativeVector)));
         worldWaypoints = Boolean.parseBoolean(props.getProperty("worldWaypoints", Boolean.toString(worldWaypoints)));
         deathWaypoints = Boolean.parseBoolean(props.getProperty("deathWaypoints", Boolean.toString(deathWaypoints)));
         radar = Boolean.parseBoolean(props.getProperty("radar",Boolean.toString(radar)));
@@ -110,6 +112,7 @@ final class MinimapOptions {
         props.setProperty("fog", Boolean.toString(fog));
         props.setProperty("smoothZoom", Boolean.toString(smoothZoom));
         props.setProperty("svg",Boolean.toString(svg));
+        props.setProperty("nativeVector",Boolean.toString(nativeVector));
         props.setProperty("worldWaypoints", Boolean.toString(worldWaypoints));
         props.setProperty("deathWaypoints", Boolean.toString(deathWaypoints));
         props.setProperty("radar",Boolean.toString(radar));

@@ -333,6 +333,99 @@ public final class TerrainPreview {
             return columns;
         }
 
+        /**
+         * Native projected surface geometry, never reconstructed from a raster.
+         * Each vertex has local projected x/y and straight RGBA. Painter order is
+         * far-to-near along Z, then ascending Y, for the fixed north projection.
+         * Conservative full ray-span coverage is required to avoid revealing faces through gaps.
+         */
+        public float @Nullable [] nativeFaces(int maxFaces) {
+            this.validateForBake();
+            if(key.isCave()||top<=0||maxFaces<1||maxFaces>32768)return null;
+            int x0=(int)key.minU(),z0=(int)Math.floor(key.minV()/Projection.sin());
+            double sin=Projection.sin(),cos=Projection.cos(),v0=z0*sin-key.minV();
+            int rows=(int)Math.ceil((key.units()+top*cos-v0)/sin)+2;
+            if(rows>GPU_ROWS)return null;
+            for(int z=z0;z<=z0+rows;z++)for(int x=x0;x<x0+GPU_COLUMNS;x+=16)
+                if(chunk(x>>4,z>>4)==null)return null;
+            java.util.Map<Long,int[][]> decoded=new HashMap<>();
+            it.unimi.dsi.fastutil.floats.FloatArrayList mesh=new it.unimi.dsi.fastutil.floats.FloatArrayList(8192);
+            float[] cube={0,0,0,1,1,1};
+            float[][] shapes=looks.shapes;
+            for(int z=0;z<rows;z++)for(int x=0;x<GPU_COLUMNS;x++){
+                int wx=x0+x,wz=z0+z;
+                ChunkSnapshot current=chunk(wx>>4,wz>>4),south=chunk(wx>>4,(wz+1)>>4);
+                if(current==null||south==null)return null;
+                int yTop=current.surface(wx,wz);
+                if(yTop<0)continue;
+                int southTop=south.surface(wx,wz+1);
+                int first=Math.max(0,Math.min(yTop,southTop+1));
+                int[][] sections=decoded.get(current.key());
+                if(sections==null){
+                    sections=new int[16][];
+                    for(int i=0;i<16;i++)sections[i]=current.sectionIds(i);
+                    decoded.put(current.key(),sections);
+                }
+                ChunkSnapshot.Tints t=current.bakeTints();
+                int column=((wz&15)<<4)|(wx&15);
+                for(int y=first;y<=yTop;y++){
+                    int[] section=sections[y>>4];
+                    if(section==null)continue;
+                    int id=section.length==1?section[0]:section[((y&15)<<8)|column];
+                    if(id<0||!looks.isPrepared(id))return null;
+                    if(looks.kind[id]==Looks.AIR)continue;
+                    // Transparent/plant geometry requires actual depth compositing, not opaque face ordering.
+                    if(looks.kind[id]!=Looks.SOLID&&looks.kind[id]!=Looks.LAVA&&looks.kind[id]!=Looks.WATER)return null;
+                    int shape=looks.shape[id];
+                    float[] boxes=shape==0?cube:shape<shapes.length?shapes[shape]:null;
+                    if(boxes==null||boxes.length==0||boxes.length%6!=0||boxes.length>96)return null;
+                    int tint=looks.constantTint[id];
+                    if(tint<0)tint=switch(looks.tint[id]){
+                        case Looks.TINT_GRASS -> t.grass()[column];
+                        case Looks.TINT_FOLIAGE -> t.foliage()[column];
+                        case Looks.TINT_DRY_FOLIAGE -> t.dryFoliage()[column];
+                        case Looks.TINT_WATER -> t.water()[column];
+                        default -> 0xFFFFFF;
+                    };
+                    int topColor=nativeColor(looks.top[id],looks.topTinted[id],looks.topTintWeight[id],tint,.95F);
+                    int sideColor=nativeColor(looks.side[id],looks.sideTinted[id],looks.sideTintWeight[id],tint,.68F);
+                    for(int b=0;b<boxes.length;b+=6){
+                        float xA=(x+boxes[b])*Projection.PIXELS_PER_UNIT,xB=(x+boxes[b+3])*Projection.PIXELS_PER_UNIT;
+                        float za=z+boxes[b+2],zb=z+boxes[b+5],ya=y+boxes[b+1],yb=y+boxes[b+4];
+                        float nearTop=(float)((v0+zb*sin-yb*cos)*Projection.PIXELS_PER_UNIT);
+                        float farTop=(float)((v0+za*sin-yb*cos)*Projection.PIXELS_PER_UNIT);
+                        float nearBottom=(float)((v0+zb*sin-ya*cos)*Projection.PIXELS_PER_UNIT);
+                        if(y==yTop&&!nativeQuad(mesh,maxFaces,xA,farTop,xB,nearTop,topColor))return null;
+                        if((y>southTop||shape!=0&&y==yTop)&&!nativeQuad(mesh,maxFaces,xA,nearTop,xB,nearBottom,sideColor))return null;
+                    }
+                }
+            }
+            if(!stillCurrent())return null;
+            return mesh.toFloatArray();
+        }
+
+        private static int nativeColor(int plain,int tinted,float weight,int tint,float shade){
+            int result=0xFF000000;
+            for(int shift=0;shift<24;shift+=8){
+                float c=((plain>>>shift)&255)*(1-weight)+((tinted>>>shift)&255)*((tint>>>shift)&255)/255F*weight;
+                result|=Math.max(0,Math.min(255,Math.round(c*shade)))<<shift;
+            }
+            return result;
+        }
+
+        private static boolean nativeQuad(it.unimi.dsi.fastutil.floats.FloatArrayList mesh,int maxFaces,
+            float x0,float y0,float x1,float y1,int color){
+            if(x1<=x0||y1<=y0||x1<=0||y1<=0||x0>=Projection.TILE_PIXELS||y0>=Projection.TILE_PIXELS)return true;
+            if(mesh.size()/36>=maxFaces)return false;
+            nativeVertex(mesh,x0,y0,color);nativeVertex(mesh,x1,y0,color);nativeVertex(mesh,x1,y1,color);
+            nativeVertex(mesh,x0,y0,color);nativeVertex(mesh,x1,y1,color);nativeVertex(mesh,x0,y1,color);
+            return true;
+        }
+
+        private static void nativeVertex(it.unimi.dsi.fastutil.floats.FloatArrayList mesh,float x,float y,int c){
+            mesh.add(x);mesh.add(y);mesh.add(((c>>>16)&255)/255F);mesh.add(((c>>>8)&255)/255F);mesh.add((c&255)/255F);mesh.add(1F);
+        }
+
         /** Unsigned 16-bit appearance ids; 65535 is unknown, zero is air. Layout x,z,y. */
         public short[] gpuVoxels() {
             this.validateForBake();

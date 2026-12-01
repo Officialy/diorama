@@ -351,3 +351,7 @@ Newly uncovered surface tiles with no CPU history can display the 128px GPU prev
 ### GPU-resident vector paths
 
 SVG-style closed rectangle paths are now cached in VAO/VBO geometry and rendered with a GLSL 150 colour shader. Panning/zooming changes only transform uniforms. The cache is bounded by 64 buffers and 1.5 million vertices, and at most one new buffer is uploaded per frame. Existing Tessellator paths/raster remain fallback; resources are invalidated with tile content and session changes. This is independent of the GPU terrain readback path.
+
+### Experimental native vector faces
+
+Advanced minimap renderer cycles Raster / SVG paths / Native faces. Native faces build projected top and exposed south-facing polygons from detached block states, shape-box unions and biome-tinted face colours, not from baked pixels. Geometry is produced on the bounded vector worker and sent to the same VBO cache. It requires a complete captured ray span, surface layer, close/detail zoom and bounded geometry; incomplete coverage, glass/plant materials, unsupported shapes and oversized meshes fall back to raster-derived paths. Water/lava use opaque approximate surface colours, and painter ordering is not a replacement for full geometry depth, transparent compositing, shadows or upstream lighting. This is a first native vector mode, not a full vector replacement for every block. The ordinary canonical terrain pipeline remains active for persistence and fallback.
