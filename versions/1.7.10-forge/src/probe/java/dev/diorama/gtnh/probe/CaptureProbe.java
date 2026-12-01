@@ -21,6 +21,7 @@ public final class CaptureProbe {
 
     public static void main(String[] args) {
         readiness();
+        incrementalReuse();
         guards();
         completeCapture(true);
         completeCapture(false);
@@ -41,6 +42,19 @@ public final class CaptureProbe {
         System.out.println(
             "PASS capture: " + assertions
                 + " assertions; copied IDs/metadata/coordinates/light/height, readiness, source-thread/session guards; native bridge/game/appearance preparation UNTESTED");
+    }
+
+    private static void incrementalReuse(){
+        Fixture f=new Fixture(2,true);
+        long[][] raw=new long[2][];
+        ChunkCapture.Result first=ChunkCapture.capture(f.access,f.inputs,f.cx,f.cz,null,null,raw);
+        require(first.status()==ChunkCapture.Status.READY,"incremental baseline");
+        f.calls.clear();
+        long[][] nextRaw=new long[2][];
+        ChunkCapture.Result second=ChunkCapture.capture(f.access,f.inputs,f.cx,f.cz,first.snapshot(),raw,nextRaw);
+        require(second.status()==ChunkCapture.Status.READY,"incremental repeat");
+        require(f.count("look")==0,"identical raw section skips appearance resolution");
+        require(first.snapshot().changedSections(second.snapshot()).isEmpty(),"unchanged capture preserves every section");
     }
 
     private static void readiness() {
@@ -716,6 +730,7 @@ public final class CaptureProbe {
         private boolean prepared = true, allowUnknownLooks;
         private int unknownRaw = -1;
         private final ChunkCapture.Inputs inputs = new ChunkCapture.Inputs() {
+            @Override public int appearanceGeneration(){return 1;}
 
             @Override
             public int stateLimit() {

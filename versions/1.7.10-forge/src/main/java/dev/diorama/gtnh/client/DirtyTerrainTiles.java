@@ -27,6 +27,13 @@ final class DirtyTerrainTiles {
 
     private DirtyTerrainTiles() {}
 
+    /** Independent bounded region; remove from owner mask only after a stable completion. */
+    static BitSet batch(BitSet dirty,int limit){
+        BitSet result=new BitSet();
+        for(int i=dirty.nextSetBit(0);i>=0&&limit>0;i=dirty.nextSetBit(i+1),limit--)result.set(i);
+        return result;
+    }
+
     static BitSet block(TileKey tile, int x, int y, int z) {
         return project(tile, x, y, z, x, y, z);
     }

@@ -339,3 +339,7 @@ CPU bake limit is now 12 (UI choices 1/2/3/4/6/8/12). Default remains conservati
 ### Incremental capture and content-based dirty regions
 
 Up to 128 recently captured chunks retain detached raw section arrays. If exact raw state content and the section above match, and the appearance publication generation is unchanged, resolved IDs can be reused. Unknown IDs are never reused. Lighting and tints are still sampled on every capture. Exact snapshot comparison suppresses unchanged tile invalidation and preserves snapshot identity; changed sections project into canonical dirty patches, with full invalidation on availability/tint changes. Initial packet arrivals are promoted ahead of repeated refreshes (seven out of eight selections when both are queued). No hash-only equality decisions are used.
+
+### Adaptive stride and bounded patch refinements
+
+The measured render-frame EMA selects stride 8 only for a first-coverage backlog with spare frame-time headroom, falls back to stride 4 under pressure, and otherwise respects the selected stride. `-Ddiorama.adaptiveStride=false` locks the selected stride; `-Ddiorama.adaptiveCapture=false` disables halving the capture time budget during slow frames. Known surface tile edits with unchanged projection height now refine at most 64 dirty patches per job instead of falling back to a full tile solely due to patch count. A stable job clears only its own mask; persistence waits until all dirty regions have been processed. New tiles, changed maximum height and cave slices still require full passes.

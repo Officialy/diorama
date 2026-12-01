@@ -64,7 +64,7 @@ public final class ClientMinimap {
             thread.setDaemon(true);thread.setPriority(Thread.MIN_PRIORITY+1);return thread;
         });
     private static final int OVERVIEW_TILES = 128;
-    private static final int PATCH_FALLBACK = 160;
+    private static final int PATCH_BATCH = 64;
     private static final int PATCH_SIDE = Projection.TILE_PIXELS / TileImage.BLOCK;
     private static @Nullable ClientMinimap installed;
     private static final AtomicBoolean EXPORTING = new AtomicBoolean();
@@ -423,7 +423,7 @@ public final class ClientMinimap {
             finish(mc);
             finishHighResolution(mc);
             if (!current(mc) || RenderBenchmark.active()) return;
-            window.tick(options.captures, options.captureMs * 1_000_000L);
+            window.tick(options.captures, LegacyGpuBaker.adaptiveCaptureMs(options.captureMs) * 1_000_000L);
             if(layer!=TileKey.SURFACE)window.observeCaves(mc);
             if (!current(mc)) return;
             io.drain(this::restore);
@@ -546,10 +546,10 @@ public final class ClientMinimap {
                     && !entry.needsFull
                     && entry.top == work.topY()
                     && !entry.dirty.isEmpty()
-                    && entry.dirty.cardinality() <= PATCH_FALLBACK ? (BitSet) entry.dirty.clone() : null;
+                    ? DirtyTerrainTiles.batch(entry.dirty,PATCH_BATCH) : null;
                 boolean canonical = TerrainPreviewFrame.requiresCanonical(persistent,selected.isCave(),entry.gpuApproximate);
-                int previewStride = coarse && entry.pixels == null && chooseMissing(live) != null
-                    && Boolean.parseBoolean(System.getProperty("diorama.fastFirstCoverage", "true")) ? 8 : options.stride;
+                int previewStride = LegacyGpuBaker.adaptiveStride(options.stride,
+                    coarse&&entry.pixels==null&&chooseMissing(live)!=null);
                 TerrainPreviewJob job = coarse ? TerrainPreviewJob.startCoarse(work, history, previewStride, () -> LegacyGpuBaker.preview(work))
                     : options.progressive ? (canonical ? TerrainPreviewJob.startRefined(work,history,patches)
                         : TerrainPreviewJob.startRefined(work, history, patches, () -> LegacyGpuVolume.refine(work)))
@@ -764,7 +764,7 @@ public final class ClientMinimap {
             entry.confirmedPixels = null;
             if (stable) {
                 entry.coverageChanged = false;
-                entry.dirty.clear();
+                if(patches==null)entry.dirty.clear();else entry.dirty.andNot(patches);
                 entry.needsFull = false;
                 completedBakes++;
             } else {
@@ -774,10 +774,10 @@ public final class ClientMinimap {
             entry.top = entry.jobTop;
             if ((frame.detail() != null || wasCoarse) && frame.detail() != entry.pixels) {
                 entry.pixels = frame.detail();
-                entry.savePending = entry.pixels != null && stable && persistent && !key.isCave();
+                entry.savePending = entry.pixels != null && stable && entry.dirty.isEmpty() && persistent && !key.isCave();
                 if (!stable || patches == null) entry.pendingUpload = null;
                 else if (entry.pendingUpload != null) entry.pendingUpload.or(patches);
-            } else if (stable && entry.pixels != null && persistent && !key.isCave()) {
+            } else if (stable && entry.dirty.isEmpty() && entry.pixels != null && persistent && !key.isCave()) {
                 entry.savePending = true;
             }
         }

@@ -53,6 +53,20 @@ final class LegacyGpuBaker {
     private static int workerCap=12;
     private static long lastAdjustment;
 
+    static int adaptiveStride(int requested,boolean backlog){
+        if(!Boolean.parseBoolean(System.getProperty("diorama.adaptiveStride","true")))return requested;
+        double target=Math.max(12,Integer.getInteger("diorama.targetFrameMs",20));
+        if(frameEma>target*1.1)return 4;
+        if(backlog&&frameEma<target*.7&&Boolean.parseBoolean(System.getProperty("diorama.fastFirstCoverage","true")))return 8;
+        return requested;
+    }
+
+    static int adaptiveCaptureMs(int requested){
+        double target=Math.max(12,Integer.getInteger("diorama.targetFrameMs",20));
+        return Boolean.parseBoolean(System.getProperty("diorama.adaptiveCapture","true"))&&frameEma>target*1.2
+            ? Math.max(1,requested/2):requested;
+    }
+
     static int adaptiveWorkers(int requested){
         if(!Boolean.parseBoolean(System.getProperty("diorama.adaptiveWorkers","true")))return requested;
         return Math.max(1,Math.min(requested,workerCap));
