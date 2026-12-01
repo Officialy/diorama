@@ -7,6 +7,11 @@ import java.util.HashMap;
 import java.awt.image.BufferedImage;
 import javax.imageio.ImageIO;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -52,6 +57,12 @@ public final class ClientMinimap {
 
     private static final Logger LOG = LogManager.getLogger("Diorama");
     private static final int HD_TILES = 4;
+    private static final int SVG_PATH_LIMIT = 16384, SVG_FRAME_PATHS = 32768;
+    private static final ThreadPoolExecutor VECTOR_WORKER = new ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(2),task -> {
+            Thread thread=new Thread(task,"Diorama-svg-paths");
+            thread.setDaemon(true);thread.setPriority(Thread.MIN_PRIORITY+1);return thread;
+        });
     private static final int OVERVIEW_TILES = 128;
     private static final int PATCH_FALLBACK = 160;
     private static final int PATCH_SIDE = Projection.TILE_PIXELS / TileImage.BLOCK;
@@ -80,6 +91,7 @@ public final class ClientMinimap {
     private float[] sunTint, shadowTint;
     private int centerX, centerZ;
     private long textureGeneration;
+    private int vectorTiles,rasterTiles;
     private int activeBakes;
     private long completedBakes, provisionalBakes, coarseBakes, bakeSequence;
     private @Nullable ProbeGlState drawing;
@@ -495,7 +507,7 @@ public final class ClientMinimap {
             // obsolete Work objects: only prepare when a worker is available.
             List<TileKey> candidates = new ArrayList<>(ordered);
             if (candidates.size() > options.resident - 8) candidates = candidates.subList(0, options.resident - 8);
-            if (map != null && map.viewport().pixelsPerUnit() >= 6 && options.highResolution
+            if (map != null && map.viewport().pixelsPerUnit() >= 6 && options.highResolution && !options.svg
                 && !(layer!=TileKey.SURFACE&&TerrainPreview.caveFogEnabled())
                 && TerrainPreviewJob.availableDetailSlots() >= 2 && chooseMissing(live) == null
                 && chooseCoarse(live) == null) scheduleHighResolution(live, map.viewport());
@@ -818,6 +830,7 @@ public final class ClientMinimap {
         }
         if (oldest == null || victim == null) return false;
         cache.remove(victim);
+        oldest.cancelVector();
         if (detail && !victim.isCave() && options.history > 0) {
             int[] confirmed = oldest.coarseShown || oldest.gpuApproximate ? oldest.confirmedPixels : oldest.pixels;
             if (confirmed != null) {
@@ -939,6 +952,7 @@ public final class ClientMinimap {
         overviews.clear();
         textureGeneration++;
         for (CachedTile entry : released) {
+            entry.cancelVector();
             if (entry.texture == null) continue;
             if (drawing != null) entry.release(drawing);
             else try (ProbeGlState state = new ProbeGlState()) {
@@ -1138,6 +1152,59 @@ public final class ClientMinimap {
         }finally{graphics.dispose();}
     }
 
+    static String vectorStatus() {
+        ClientMinimap hud=installed;
+        return hud==null?"SVG paths":new StringBuilder("SVG paths: ").append(hud.vectorTiles)
+            .append(" tiles | raster fallback: ").append(hud.rasterTiles).toString();
+    }
+
+    /** Submit only immutable baked rasters to the independent, bounded vector worker. */
+    private int @Nullable [] vector(CachedTile tile) {
+        int[] source=tile.pixels;
+        if(source==null)return null;
+        if(tile.vectorSource!=source) {
+            tile.cancelVector();
+            try {
+                tile.vectorJob=VECTOR_WORKER.submit(()->MapViewportController.vectorPaths(source,SVG_PATH_LIMIT));
+                tile.vectorSource=source;
+            } catch(RejectedExecutionException busy) { return null; }
+        }
+        if(tile.vectorJob!=null&&tile.vectorJob.isDone()) {
+            try { tile.paths=tile.vectorJob.get(); }
+            catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException failure) {
+                LOG.debug("Diorama vector tile fell back to raster",failure);
+            } finally { tile.vectorJob=null; }
+        }
+        return tile.paths;
+    }
+
+    /** Render the filled SVG path geometry directly, not a texture generated from an SVG file. */
+    private static void drawVector(Tessellator mesh,MapViewportController.Tile part,int[] paths) {
+        double edge=Projection.TILE_PIXELS;
+        double left=part.u0()*edge,top=part.v0()*edge,right=part.u1()*edge,bottom=part.v1()*edge;
+        double sx=(part.x1()-part.x0())/(right-left),sy=(part.y1()-part.y0())/(bottom-top);
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        try {
+            mesh.startDrawingQuads();
+            for(int i=0;i<paths.length;i+=5) {
+                double x0=Math.max(left,paths[i]),y0=Math.max(top,paths[i+1]);
+                double x1=Math.min(right,paths[i+2]),y1=Math.min(bottom,paths[i+3]);
+                if(x1<=x0||y1<=y0)continue;
+                x0=part.x0()+(x0-left)*sx;x1=part.x0()+(x1-left)*sx;
+                y0=part.y0()+(y0-top)*sy;y1=part.y0()+(y1-top)*sy;
+                int c=paths[i+4],rgb=((c&255)<<16)|(c&0xFF00)|((c>>>16)&255);
+                mesh.setColorRGBA_I(rgb,c>>>24);
+                mesh.addVertex(x0,y1,0);mesh.addVertex(x1,y1,0);
+                mesh.addVertex(x1,y0,0);mesh.addVertex(x0,y0,0);
+            }
+            mesh.draw();
+        } finally {
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+            GL11.glColor4f(1,1,1,1);
+        }
+    }
+
     static void drawMap(Minecraft mc, SharedTerrainMapScreen screen) {
         ClientMinimap owner = installed;
         if (owner != null) owner.drawSharedMap(mc, screen);
@@ -1186,12 +1253,14 @@ public final class ClientMinimap {
             GL11.glEnable(GL11.GL_TEXTURE_2D);
             GL11.glColor4f(1, 1, 1, 1);
             LegacyFogShader.begin(0,0,screen.mapWidth(),screen.mapHeight());
+            int vectorBudget=SVG_FRAME_PATHS;
+            vectorTiles=rasterTiles=0;
             for (TileKey key : keys) {
                 if (key.layer() != drawnLayer) continue;
                 MapViewportController.Tile part = view.clip(key);
                 if (part == null) continue;
                 CachedTile tile = tileFor(key);
-                if (tile == null || tile.pixels == null || tile.id <= 0) continue;
+                if (tile == null || tile.pixels == null) continue;
                 tile.lastViewed = ++viewSequence;
                 if (preferred == 1 && key.lod() == 0) {
                     CachedTile parent = overviews.get(key.parent());
@@ -1200,6 +1269,17 @@ public final class ClientMinimap {
                         continue;
                 }
                 if (!mapCurrent(mc, screen, shown, shownTextures, drawnLayer)) return;
+                if(options.svg && !mc.gameSettings.anaglyph && vectorBudget>0) {
+                    int[] paths=vector(tile);
+                    if(paths!=null&&paths.length/5<=vectorBudget) {
+                        drawVector(mesh,part,paths);
+                        vectorBudget-=paths.length/5;vectorTiles++;
+                        LegacyFogShader.cover(tile.pixels,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
+                        continue;
+                    }
+                }
+                if(tile.id<=0)continue;
+                rasterTiles++;
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, tile.id);
                 LegacyMinimapDraw.filter(view.pixelsPerUnit() * (1 << key.lod()));
                 if (!mapCurrent(mc, screen, shown, shownTextures, drawnLayer)) return;
@@ -1212,7 +1292,7 @@ public final class ClientMinimap {
                 mesh.draw();
                 LegacyFogShader.cover(tile.uploaded,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
             }
-            if (options.highResolution && view.pixelsPerUnit() >= 6) drawHighResolution(mc, view, state, mesh, drawnLayer);
+            if (!options.svg && options.highResolution && view.pixelsPerUnit() >= 6) drawHighResolution(mc, view, state, mesh, drawnLayer);
             LegacyFogShader.finish(view.projectedU(0),view.projectedV(0),1.0/view.pixelsPerUnit(),drawnLayer!=TileKey.SURFACE);
         } catch (RuntimeException failure) {
             drawing = null;
@@ -1434,6 +1514,13 @@ public final class ClientMinimap {
         }
 
         private int[] pixels, uploaded;
+        private int @Nullable [] vectorSource,paths;
+        private @Nullable Future<int[]> vectorJob;
+
+        private void cancelVector() {
+            if(vectorJob!=null){vectorJob.cancel(false);VECTOR_WORKER.purge();}
+            vectorJob=null;vectorSource=null;paths=null;
+        }
         private DynamicTexture texture;
         private int id = -1;
 

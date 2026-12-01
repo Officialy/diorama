@@ -189,6 +189,61 @@ final class MapViewportController {
         return Math.max(0, Math.min(1, value));
     }
 
+    /**
+     * Compact SVG path geometry: five integers per closed M/H/V/H/Z path
+     * (x0,y0,x1,y1,ABGR fill). Vertically merge identical horizontal spans.
+     * Alpha is exact, and the colour simplification is optional and bounded.
+     * Null means the tile is too complex and should retain its raster representation.
+     */
+    static int @org.jspecify.annotations.Nullable [] vectorPaths(int[] pixels,int limit) {
+        int[] exact=vectorPaths(pixels,limit,8);
+        if(exact!=null)return exact;
+        int[] reduced=vectorPaths(pixels,limit,5);
+        return reduced!=null?reduced:vectorPaths(pixels,limit,4);
+    }
+
+    static int @org.jspecify.annotations.Nullable [] vectorPaths(int[] pixels,int limit,int bits) {
+        int edge=(int)Math.sqrt(pixels.length);
+        if(edge<1||edge>1024||edge*edge!=pixels.length||limit<1||limit>32768||bits<4||bits>8)
+            throw new IllegalArgumentException("Invalid vector tile");
+        int[] paths=new int[Math.min(limit,pixels.length)*5];
+        int[] previous=new int[edge],next=new int[edge];
+        java.util.Arrays.fill(previous,-1);
+        int size=0;
+        for(int y=0;y<edge;y++) {
+            java.util.Arrays.fill(next,-1);
+            for(int x=0;x<edge;) {
+                int color=vectorColor(pixels[y*edge+x],bits),end=x+1;
+                while(end<edge&&vectorColor(pixels[y*edge+end],bits)==color)end++;
+                if((color>>>24)!=0) {
+                    int old=previous[x];
+                    if(old>=0&&paths[old+2]==end&&paths[old+4]==color) {
+                        paths[old+3]=y+1;next[x]=old;
+                    } else {
+                        if(size==paths.length)return null;
+                        paths[size]=x;paths[size+1]=y;paths[size+2]=end;paths[size+3]=y+1;paths[size+4]=color;
+                        next[x]=size;size+=5;
+                    }
+                }
+                x=end;
+            }
+            int[] swap=previous;previous=next;next=swap;
+        }
+        return java.util.Arrays.copyOf(paths,size);
+    }
+
+    private static int vectorColor(int abgr,int bits) {
+        if((abgr>>>24)==0)return 0;
+        if(bits==8)return abgr;
+        int result=abgr&0xFF000000,levels=(1<<bits)-1;
+        for(int shift=0;shift<24;shift+=8) {
+            int c=(abgr>>>shift)&255;
+            int rounded=(c*levels+127)/255;
+            result|=((rounded*255+levels/2)/levels)<<shift;
+        }
+        return result;
+    }
+
     /** Render detached ABGR tiles into a bounded ARGB PNG raster. Prefer detail over overview. */
     static int[] exportRaster(Map<TileKey, int[]> tiles, int layer, double u0, double v0,
         double u1, double v1, int width, int height) {

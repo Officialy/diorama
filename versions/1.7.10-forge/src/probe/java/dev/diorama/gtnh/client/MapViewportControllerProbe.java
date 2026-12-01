@@ -19,6 +19,7 @@ public final class MapViewportControllerProbe {
         digest = MessageDigest.getInstance("SHA-256");
         checkCamera();
         checkWideViewport();
+        checkVectors();
         checkSight();
         require(MapViewportController.tightenRules(0,"§f§a§i§r§x§a§e§r§o")==1,"fair play restricts radar/caves");
         require(MapViewportController.tightenRules(1,"§n§o§m§i§n§i§m§a§p")==3,"no minimap adds restriction");
@@ -37,6 +38,26 @@ public final class MapViewportControllerProbe {
         System.out.println(
             "PASS map viewport: " + assertions
                 + " assertions; pan, anchored zoom, recenter, LOD policy, tile clipping and minimap parity");
+    }
+
+    private static void checkVectors() {
+        int red=0xFF0000FF,blue=0x8000FF00;
+        int[] pixels={red,red,0,blue,red,red,0,blue,0,red,red,0,0,red,red,0};
+        int[] paths=MapViewportController.vectorPaths(pixels,16,8);
+        require(paths!=null&&paths.length==15,"three vertically merged SVG paths");
+        int[] restored=new int[16];
+        for(int i=0;i<paths.length;i+=5)
+            for(int y=paths[i+1];y<paths[i+3];y++)
+                for(int x=paths[i];x<paths[i+2];x++){
+                    require(restored[y*4+x]==0,"vector fills never overlap");
+                    restored[y*4+x]=paths[i+4];
+                }
+        require(java.util.Arrays.equals(pixels,restored),"exact path coverage and alpha");
+        require(MapViewportController.vectorPaths(pixels,2)==null,"complex tile retains raster fallback");
+        int[] similar={0xFF111111,0xFF121212,0xFF111111,0xFF121212};
+        int[] simplified=MapViewportController.vectorPaths(similar,1);
+        require(simplified!=null&&simplified.length==5,"bounded colour simplification merges near colours");
+        require(MapViewportController.vectorPaths(new int[16],1).length==0,"unknown pixels produce no paths");
     }
 
     private static void checkWideViewport() {
