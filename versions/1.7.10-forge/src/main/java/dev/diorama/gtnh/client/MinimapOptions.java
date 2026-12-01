@@ -27,7 +27,7 @@ final class MinimapOptions {
     boolean beams = Boolean.getBoolean("diorama.waypointBeams");
     boolean volumetricFog = Boolean.parseBoolean(System.getProperty("diorama.volumetricFog", "true"));
     boolean highResolution = Boolean.parseBoolean(System.getProperty("diorama.highResolution", "true"));
-    volatile int workers = clamp(Integer.getInteger("diorama.bakeWorkers", Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()/4))), 1, 4);
+    volatile int workers = clamp(Integer.getInteger("diorama.bakeWorkers", Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()/4))), 1, 12);
     volatile int stride = normalizeStride(Integer.getInteger("diorama.coarseStride", 4));
     volatile int captureMs = clamp(Integer.getInteger("diorama.captureBudgetMs", 4), 1, 12);
     volatile int captures = clamp(Integer.getInteger("diorama.capturesPerTick", 12), 1, 24);
@@ -84,7 +84,7 @@ final class MinimapOptions {
         beams = Boolean.parseBoolean(props.getProperty("beams",Boolean.toString(beams)));
         volumetricFog = Boolean.parseBoolean(props.getProperty("volumetricFog",Boolean.toString(volumetricFog)));
         highResolution = Boolean.parseBoolean(props.getProperty("highResolution",Boolean.toString(highResolution)));
-        workers = number(props, "workers", workers, 1, 4);
+        workers = number(props, "workers", workers, 1, 12);
         stride = number(props, "stride", stride, 2, 8);
         captureMs = number(props, "captureMs", captureMs, 1, 12);
         captures = number(props, "captures", captures, 1, 24);

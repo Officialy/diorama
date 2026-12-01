@@ -65,7 +65,7 @@ final class RenderSettingsScreen extends GuiScreen {
             case 0 -> options.progressive=!options.progressive;
             case 1 -> options.fast=!options.fast;
             case 2 -> options.stride=cycle(options.stride,2,4,8);
-            case 3 -> options.workers=cycle(options.workers,1,2,3,4);
+            case 3 -> options.workers=cycle(options.workers,1,2,3,4,6,8,12);
             case 4 -> options.gpuPreview=!options.gpuPreview;
             case 5 -> options.gpuRefine=!options.gpuRefine;
             case 6 -> options.gpuFour=!options.gpuFour;

@@ -94,12 +94,12 @@ public final class TerrainPreviewJob implements AutoCloseable {
         return startParallel(() -> detailFrame(() -> work.bakeDetailPatches(history, detached)), workerLimit());
     }
 
-    static void setWorkerLimit(int count) { configuredWorkers = Math.max(1, Math.min(4, count)); }
+    static void setWorkerLimit(int count) { configuredWorkers = Math.max(1, Math.min(12, count)); }
 
     static int workerLimit() {
         if (configuredWorkers > 0) return configuredWorkers;
         int recommended = Math.max(1, Math.min(3, Runtime.getRuntime().availableProcessors() / 4));
-        return Math.max(1, Math.min(4, Integer.getInteger("diorama.bakeWorkers", recommended)));
+        return Math.max(1, Math.min(12, Integer.getInteger("diorama.bakeWorkers", recommended)));
     }
 
     static synchronized int availableDetailSlots() {
@@ -114,7 +114,7 @@ public final class TerrainPreviewJob implements AutoCloseable {
     /** Independent bounded detail jobs, sharing only immutable snapshots and published looks. */
     static synchronized @Nullable TerrainPreviewJob startParallel(Supplier<TerrainPreviewFrame> task, int limit) {
         Objects.requireNonNull(task, "task");
-        if (limit < 1 || limit > 4) throw new IllegalArgumentException("Invalid detail worker limit");
+        if (limit < 1 || limit > 12) throw new IllegalArgumentException("Invalid detail worker limit");
         pruneWorkers();
         if (detailWorkers.size() >= limit || (busy != null && busy.isAlive())) return null;
         TerrainPreviewJob job = new TerrainPreviewJob(task, false);

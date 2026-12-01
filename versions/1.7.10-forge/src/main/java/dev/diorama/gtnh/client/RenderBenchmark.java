@@ -84,7 +84,8 @@ final class RenderBenchmark {
 
             // Full factorial for the CPU knobs that are independent. GPU submission is serial
             // by design, so additional GPU worker counts would only exercise CPU fallback.
-            for(int workers=1;workers<=4;workers++){
+            for(int workers:new int[]{1,2,3,4,6,8,12}){
+                if(workers>inputs.size()||workers>Runtime.getRuntime().availableProcessors())continue;
                 test("CPU full",workers,0,reference);
                 for(int stride:new int[]{2,4,8})test("CPU preview",workers,stride,reference);
             }

@@ -49,6 +49,14 @@ final class LegacyGpuBaker {
     static boolean legacyFogAvailable(){return backendAllowed&&!coreProfile;}
     private static long previousFrame;
     private static int slowFrames,frameSequence;
+    private static double frameEma=12;
+    private static int workerCap=12;
+    private static long lastAdjustment;
+
+    static int adaptiveWorkers(int requested){
+        if(!Boolean.parseBoolean(System.getProperty("diorama.adaptiveWorkers","true")))return requested;
+        return Math.max(1,Math.min(requested,workerCap));
+    }
 
     static boolean backendAvailable(){return backendAllowed;}
     static String backendStatus(){return backendStatus;}
@@ -141,6 +149,16 @@ final class LegacyGpuBaker {
     static void frame() {
         checkBackend();
         long now=System.nanoTime();
+        if(previousFrame!=0&&!RenderBenchmark.active()){
+            double ms=(now-previousFrame)/1e6;
+            if(ms<500)frameEma=frameEma*.95+ms*.05;
+            if(now-lastAdjustment>=2_000_000_000L){
+                double target=Math.max(12,Integer.getInteger("diorama.targetFrameMs",20));
+                if(frameEma>target*1.25)workerCap=Math.max(2,Math.min(workerCap,ClientMinimap.options().workers)-1);
+                else if(frameEma<target*.85)workerCap=Math.min(12,workerCap+1);
+                lastAdjustment=now;
+            }
+        }
         if(previousFrame!=0&&now-previousFrame>50_000_000L)slowFrames=Math.min(8,slowFrames+1);
         else slowFrames=Math.max(0,slowFrames-1);
         previousFrame=now;frameSequence++;

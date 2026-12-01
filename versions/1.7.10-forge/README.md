@@ -331,3 +331,7 @@ Press V while the map is open (unless assigned to the map key), or select Map re
 ### Core-profile terrain GPU backend
 
 Both terrain shaders now use GLSL 150 and a vertex-ID fullscreen triangle with a bound VAO (no fixed-function vertex attributes or VBO upload required). Explicit state snapshots replace legacy attribute stacks. Angelica 2.2.46 provides the optional foreign draw hooks used around GPU submissions; active shaderpacks remain gated by default. CI exercises the exact terrain shaders in both Mesa compatibility and core contexts. The legacy cloud effect remains compatibility-only. This is not yet native GTNH/Angelica runtime verification.
+
+### Higher CPU concurrency
+
+CPU bake limit is now 12 (UI choices 1/2/3/4/6/8/12). Default remains conservative. Benchmark freezes up to 12 representative tiles and skips candidates beyond the available workload/CPU count. A render-frame EMA reduces effective concurrency when frame times exceed the target and gradually restores it after recovery; `-Ddiorama.adaptiveWorkers=false` locks the chosen worker count. `-Ddiorama.targetFrameMs=20` controls the target. Benchmark candidates bypass the live cap. More workers increase heap and CPU contention; benchmark locally.

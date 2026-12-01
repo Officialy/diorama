@@ -131,7 +131,7 @@ public final class ClientMinimap {
         List<TerrainPreview.Work> work = new ArrayList<>();
         for (TileKey key : keys) {
             if (owner.window.hasReady(key) && owner.window.topY(key) > 0) work.add(owner.window.prepare(key));
-            if (work.size() == 4) break;
+            if (work.size() == Math.min(12,Math.max(4,Runtime.getRuntime().availableProcessors()))) break;
         }
         return List.copyOf(work);
     }
@@ -251,7 +251,10 @@ public final class ClientMinimap {
     }
 
     static void tick(Minecraft mc) {
-        if (installed != null) installed.update(mc);
+        if (installed != null) {
+            TerrainPreviewJob.setWorkerLimit(LegacyGpuBaker.adaptiveWorkers(installed.options.workers));
+            installed.update(mc);
+        }
         if (TerrainMetrics.ENABLED) {
             String report = TerrainMetrics.reportIfDue();
             if (report != null) LOG.info("Diorama terrain metrics {}", report);
