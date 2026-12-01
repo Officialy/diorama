@@ -1,7 +1,7 @@
 package dev.diorama.gtnh.client;
 
 import java.nio.ByteBuffer;
-import java.nio.FloatBuffer;
+import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -55,7 +55,7 @@ final class LegacyGpuVolume {
     private static long pageHits,pageUploads;
     private static final AtomicLong PREP_NS=new AtomicLong(),PREP_COUNT=new AtomicLong(),SUBMIT_NS=new AtomicLong();
     static void clearChunkPages(){synchronized(PACKED){PACKED.clear();}PAGES.clear();nextPage=1;previousPalette=null;previousShapes=null;}
-    private static ShortBuffer pageStaging,mapStaging;
+    private static ByteBuffer pageStaging,mapStaging;
 
     private static short[] pack(ChunkSnapshot chunk){
         synchronized(PACKED){short[] cached=PACKED.get(chunk);if(cached!=null)return cached;}
@@ -97,13 +97,14 @@ final class LegacyGpuVolume {
         }
         java.util.Set<ChunkSnapshot> pinned=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         for(ChunkSnapshot chunk:chunks)if(chunk!=null)pinned.add(chunk);
-        if(pageStaging==null)pageStaging=BufferUtils.createShortBuffer(65536);
-        if(mapStaging==null)mapStaging=BufferUtils.createShortBuffer(GRID_X*GRID_Z*2);
+        if(pageStaging==null)pageStaging=BufferUtils.createByteBuffer(65536*Short.BYTES).order(ByteOrder.nativeOrder());
+        if(mapStaging==null)mapStaging=BufferUtils.createByteBuffer(GRID_X*GRID_Z*2*Short.BYTES).order(ByteOrder.nativeOrder());
         mapStaging.clear();
+        ShortBuffer pageTable=mapStaging.asShortBuffer();
         for(int i=0;i<chunks.length;i++){
             ChunkSnapshot chunk=chunks[i];
             int mapIndex=(i/GRID_X)*GRID_X*2+i%GRID_X;
-            if(chunk==null){mapStaging.put(mapIndex,(short)0);mapStaging.put(mapIndex+GRID_X,(short)-1);continue;}
+            if(chunk==null){pageTable.put(mapIndex,(short)0);pageTable.put(mapIndex+GRID_X,(short)-1);continue;}
             Integer page=PAGES.get(chunk);
             if(page==null){
                 if(nextPage<atlasCapacity)page=nextPage++;
@@ -115,21 +116,21 @@ final class LegacyGpuVolume {
                     }
                     if(page==null)throw new IllegalStateException("GPU chunk atlas exhausted");
                 }
-                pageStaging.clear();pageStaging.put(packed[i],0,65536).flip();
+                pageStaging.clear();pageStaging.asShortBuffer().put(packed[i],0,65536);
                 GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D,0,0,0,page,256,256,1,
                     GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,pageStaging);
                 PAGES.put(chunk,page);pageUploads++;UPLOAD_BYTES.addAndGet(131072);
             }else pageHits++;
-            mapStaging.put(mapIndex,page.shortValue());
-            mapStaging.put(mapIndex+GRID_X,packed[i][65536]);
+            pageTable.put(mapIndex,page.shortValue());
+            pageTable.put(mapIndex+GRID_X,packed[i][65536]);
         }
         GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D,0,0,0,0,GRID_X*2,GRID_Z,1,
             GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,mapStaging);
         UPLOAD_BYTES.addAndGet(GRID_X*GRID_Z*4);
     }
     private static ByteBuffer readStaging;
-    private static ShortBuffer voxelStaging;
-    private static FloatBuffer floatStaging;
+    private static ByteBuffer voxelStaging;
+    private static ByteBuffer floatStaging;
     private static final int[] cachedTextures=new int[5],allocatedHeights=new int[5];
     private static int cachedFbo, allocatedDepth;
     private static final AtomicLong UPLOAD_BYTES=new AtomicLong(), ALLOCATIONS=new AtomicLong();
@@ -368,8 +369,9 @@ final class LegacyGpuVolume {
             GL11.glBindTexture(GL12.GL_TEXTURE_3D,textures[0]);
             params(GL12.GL_TEXTURE_3D);
             GL11.glTexParameteri(GL12.GL_TEXTURE_3D,GL12.GL_TEXTURE_WRAP_R,GL12.GL_CLAMP_TO_EDGE);
-            if(voxelStaging==null||voxelStaging.capacity()<voxels.length)voxelStaging=BufferUtils.createShortBuffer(voxels.length);
-            voxelStaging.clear();voxelStaging.put(voxels).flip();
+            if(voxelStaging==null||voxelStaging.capacity()<voxels.length*Short.BYTES)
+                voxelStaging=BufferUtils.createByteBuffer(voxels.length*Short.BYTES).order(ByteOrder.nativeOrder());
+            voxelStaging.clear();voxelStaging.limit(voxels.length*Short.BYTES);voxelStaging.asShortBuffer().put(voxels);
             int capacity=((top+31)/32)*32;
             if(allocatedDepth<capacity){
                 GL12.glTexImage3D(GL12.GL_TEXTURE_3D,0,GL30.GL_R16UI,128,400,capacity,0,
@@ -466,8 +468,9 @@ final class LegacyGpuVolume {
         GL13.glActiveTexture(GL13.GL_TEXTURE0+unit);
         if(textures[unit]==0||!GL11.glIsTexture(textures[unit])){textures[unit]=GL11.glGenTextures();allocatedHeights[unit]=0;}
         GL11.glBindTexture(GL11.GL_TEXTURE_2D,textures[unit]);params(GL11.GL_TEXTURE_2D);
-        if(floatStaging==null||floatStaging.capacity()<data.length)floatStaging=BufferUtils.createFloatBuffer(data.length);
-        floatStaging.clear();floatStaging.put(data).flip();
+        if(floatStaging==null||floatStaging.capacity()<data.length*Float.BYTES)
+            floatStaging=BufferUtils.createByteBuffer(data.length*Float.BYTES).order(ByteOrder.nativeOrder());
+        floatStaging.clear();floatStaging.limit(data.length*Float.BYTES);floatStaging.asFloatBuffer().put(data);
         if(allocatedHeights[unit]!=height){
             GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL30.GL_RGBA32F,width,height,0,GL11.GL_RGBA,GL11.GL_FLOAT,(ByteBuffer)null);
             allocatedHeights[unit]=height;ALLOCATIONS.incrementAndGet();

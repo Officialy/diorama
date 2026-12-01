@@ -1,7 +1,7 @@
 package dev.diorama.gtnh.client;
 
 import java.nio.ByteBuffer;
-import java.nio.FloatBuffer;
+import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -52,7 +52,7 @@ final class LegacyGpuBaker {
     private static final AtomicLong COMPLETED = new AtomicLong(), FALLBACKS = new AtomicLong();
     private static final int SIZE = 128;
     private static int program;
-    private static FloatBuffer columnStaging;
+    private static ByteBuffer columnStaging;
     private static ByteBuffer pixelStaging;
     private static volatile boolean failed;
     private static volatile boolean backendAllowed=true;
@@ -178,7 +178,10 @@ final class LegacyGpuBaker {
             request=()->{
                 if(future.isDone())return;
                 try{
-                    if(!backendAllowed||failed||!work.stillCurrent()){lastFailure=!work.stillCurrent()?"stale work":backendStatus;future.complete(null);return;}
+                    if(!backendAllowed||failed||!work.stillCurrent()){
+                        if(!failed)lastFailure=!work.stillCurrent()?"stale work":backendStatus;
+                        future.complete(null);return;
+                    }
                     int[] result=bake(columns,offset,Math.max(0,work.topY()),resident,future);
                     if(result!=null||!previewReads.containsValue(future))future.complete(result);
                 }catch(RuntimeException|LinkageError failure){lastFailure=failure.getClass().getSimpleName()+": "+failure.getMessage();LOG.warn("GPU preview request failed",failure);future.complete(null);}
@@ -394,8 +397,10 @@ final class LegacyGpuBaker {
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SWAP_BYTES, 0);
-            if(columnStaging==null||columnStaging.capacity()<data.length)columnStaging=BufferUtils.createFloatBuffer(data.length);
-            FloatBuffer columns=columnStaging;columns.clear();columns.put(data).flip();
+            if(columnStaging==null||columnStaging.capacity()<data.length*Float.BYTES)
+                columnStaging=BufferUtils.createByteBuffer(data.length*Float.BYTES).order(ByteOrder.nativeOrder());
+            ByteBuffer columns=columnStaging;
+            columns.clear();columns.limit(data.length*Float.BYTES);columns.asFloatBuffer().put(data);
             GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D,0,0,0,128,400,GL11.GL_RGBA,GL11.GL_FLOAT,columns);
             if(resident||previewOutput==0||!GL11.glIsTexture(previewOutput)){
                 output=GL11.glGenTextures();GL11.glBindTexture(GL11.GL_TEXTURE_2D,output);textureParams();

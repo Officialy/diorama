@@ -41,6 +41,9 @@ jobs:
       - name: Build and verify
         working-directory: versions/1.7.10-forge
         run: bash gradlew assemble verifyBaseline --build-cache --continue
+      - name: Verify Angelica texture upload linkage
+        working-directory: versions/1.7.10-forge
+        run: python3 tools/validate_angelica_uploads.py
       - name: List JAR bytecode products on failure
         if: failure()
         working-directory: versions/1.7.10-forge
