@@ -207,6 +207,40 @@ try:
     print("Voxel GPU fixture:",known,unknown,"four-sample and depth lighting coverage",lit)
     use(0);delete_program(p)
 
+    # Exercise the actual native vector shader and vertex attribute layout in both profiles.
+    p=program("LegacyVectorRenderer")
+    use(p)
+    gl("ClearColor",None,F,F,F,F)(0,0,0,0)
+    gl("Clear",None,U)(0x4000)
+    viewport(0,0,64,64)
+    gl("Uniform4f",None,I,F,F,F,F)(uniform_location(p,b"transform"),1/512,-1/512,-.5,.5)
+    verts=[]
+    for x,y in ((0,0),(512,0),(512,512),(0,0),(512,512),(0,512)):
+        verts.extend((x,y,0,1,0,1))
+    # An out-of-tile rectangle must be clipped by the fragment shader.
+    for x,y in ((-256,0),(0,0),(0,512),(-256,0),(0,512),(-256,512)):
+        verts.extend((x,y,1,0,0,1))
+    vertices=(F*len(verts))(*verts)
+    vbo=U()
+    gl("GenBuffers",None,I,C.POINTER(U))(1,C.byref(vbo))
+    gl("BindBuffer",None,U,U)(0x8892,vbo.value)
+    gl("BufferData",None,U,C.c_ssize_t,P,U)(0x8892,C.sizeof(vertices),vertices,0x88E4)
+    attrib=gl("GetAttribLocation",I,U,C.c_char_p)
+    for key,count,offset in ((b"position",2,0),(b"rgba",4,8)):
+        loc=attrib(p,key)
+        assert loc>=0,key
+        gl("EnableVertexAttribArray",None,U)(loc)
+        gl("VertexAttribPointer",None,U,I,U,C.c_ubyte,I,P)(loc,count,0x1406,0,24,C.c_void_p(offset))
+    gl("DrawArrays",None,U,I,I)(4,0,len(verts)//6)
+    assert get_error()==0,"Vector VBO draw error"
+    assert pixel(32,32)[1:]==(255,0,255),pixel(32,32)
+    assert pixel(10,32)[3]==0,pixel(10,32)
+    print("Vector VBO fixture: correct RGBA and tile clipping")
+    for key in (b"position",b"rgba"): gl("DisableVertexAttribArray",None,U)(attrib(p,key))
+    gl("BindBuffer",None,U,U)(0x8892,0)
+    gl("DeleteBuffers",None,I,C.POINTER(U))(1,C.byref(vbo))
+    use(0);delete_program(p)
+
     if not core:
         p=program("LegacyFogShader")
         texture(0,0x0DE1,1,1,(F*4)(1,1,1,1))

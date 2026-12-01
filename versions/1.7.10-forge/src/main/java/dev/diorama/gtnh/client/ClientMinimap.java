@@ -71,6 +71,7 @@ public final class ClientMinimap {
     private static volatile String exportStatus = "";
 
     private final Map<TileKey, CachedTile> tiles = new LinkedHashMap<>(193, 0.75f, false);
+    private final Map<TileKey,CachedTile> nativeCache=new LinkedHashMap<>(16,.75f,true);
     private final Map<TileKey, CachedTile> highRes = new LinkedHashMap<>(HD_TILES + 1, 0.75f, true);
     private final Map<TileKey, int[]> history = new LinkedHashMap<>(193, 0.75f, true);
     private final Set<TileKey> visibleKeys = new HashSet<>();
@@ -837,6 +838,7 @@ public final class ClientMinimap {
         cache.remove(victim);
         oldest.cancelVector();
         oldest.cancelNative();
+        nativeCache.remove(victim,oldest);
         LegacyGpuBaker.releaseResident(oldest.residentTicket);
         if (detail && !victim.isCave() && options.history > 0) {
             int[] confirmed = oldest.coarseShown || oldest.gpuApproximate ? oldest.confirmedPixels : oldest.pixels;
@@ -945,6 +947,7 @@ public final class ClientMinimap {
         discardJob();
         LegacyGpuBaker.clearResident();
         LegacyVectorRenderer.clear();
+        nativeCache.clear();
         completedBakes = provisionalBakes = coarseBakes = bakeSequence = 0;
         window = null;
         session = null;
@@ -1180,11 +1183,17 @@ public final class ClientMinimap {
     /** Native face jobs share the small vector worker queue but do not consume a baked raster. */
     private float @Nullable [] nativeVector(TileKey key,CachedTile tile){
         if(window==null||key.isCave()||key.lod()!=0||!window.hasReady(key))return null;
+        nativeCache.get(key);
         if(tile.nativeRevision!=tile.revision){
             tile.cancelNative();
             try{
                 TerrainPreview.Work work=window.prepare(key);
                 tile.nativeJob=VECTOR_WORKER.submit(()->work.nativeFaces(32768));
+                while(nativeCache.size()>=16&&!nativeCache.containsKey(key)){
+                    var oldest=nativeCache.entrySet().iterator().next();
+                    oldest.getValue().cancelNative();nativeCache.remove(oldest.getKey());
+                }
+                nativeCache.put(key,tile);
                 tile.nativeRevision=tile.revision;
             }catch(RejectedExecutionException busy){return null;}
         }
@@ -1293,7 +1302,7 @@ public final class ClientMinimap {
             GL11.glColor4f(1, 1, 1, 1);
             LegacyFogShader.begin(0,0,screen.mapWidth(),screen.mapHeight());
             LegacyVectorRenderer.beginFrame();
-            int vectorBudget=SVG_FRAME_PATHS;
+            int vectorBudget=SVG_FRAME_PATHS,gpuBudget=250000;
             vectorTiles=rasterTiles=nativeTiles=0;
             for (TileKey key : keys) {
                 if (key.layer() != drawnLayer) continue;
@@ -1301,7 +1310,7 @@ public final class ClientMinimap {
                 if (part == null) continue;
                 CachedTile tile = tileFor(key);
                 if (tile == null) continue;
-                boolean nativeMode=options.svg&&options.nativeVector&&!mc.gameSettings.anaglyph&&preferred==0;
+                boolean nativeMode=options.svg&&options.nativeVector&&!mc.gameSettings.anaglyph&&preferred==0&&view.pixelsPerUnit()>=2;
                 if(tile.pixels==null&&displayTexture(tile,mc)<=0&&!nativeMode)continue;
                 tile.lastViewed = ++viewSequence;
                 if (preferred == 1 && key.lod() == 0) {
@@ -1311,22 +1320,27 @@ public final class ClientMinimap {
                         continue;
                 }
                 if (!mapCurrent(mc, screen, shown, shownTextures, drawnLayer)) return;
-                if(nativeMode&&vectorBudget>0){
+                if(nativeMode&&gpuBudget>0){
                     float[] faces=nativeVector(key,tile);
-                    if(faces!=null&&faces.length>0&&faces.length/36<=vectorBudget
+                    if(faces!=null&&faces.length>0&&faces.length/36<=gpuBudget
                         &&LegacyVectorRenderer.draw(faces,part,screen.mapWidth(),screen.mapHeight())){
-                        vectorBudget-=faces.length/36;nativeTiles++;
+                        gpuBudget-=faces.length/36;nativeTiles++;
                         LegacyFogShader.cover(tile.pixels,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
                         continue;
                     }
                 }
-                if(options.svg && !mc.gameSettings.anaglyph && vectorBudget>0) {
+                if(options.svg && !mc.gameSettings.anaglyph && (gpuBudget>0||vectorBudget>0)) {
                     int[] paths=vector(tile);
-                    if(paths!=null&&paths.length/5<=vectorBudget) {
-                        if(!LegacyVectorRenderer.draw(paths,part,screen.mapWidth(),screen.mapHeight()))drawVector(mesh,part,paths);
-                        vectorBudget-=paths.length/5;vectorTiles++;
-                        LegacyFogShader.cover(tile.pixels,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
-                        continue;
+                    if(paths!=null) {
+                        int count=paths.length/5;
+                        boolean rendered=count<=gpuBudget&&LegacyVectorRenderer.draw(paths,part,screen.mapWidth(),screen.mapHeight());
+                        if(rendered)gpuBudget-=count;
+                        else if(count<=vectorBudget){drawVector(mesh,part,paths);vectorBudget-=count;rendered=true;}
+                        if(rendered){
+                            vectorTiles++;
+                            LegacyFogShader.cover(tile.pixels,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
+                            continue;
+                        }
                     }
                 }
                 int display=displayTexture(tile,mc);
