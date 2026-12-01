@@ -399,3 +399,5 @@ Responsive toolbar: Center player, Go to XYZ, Waypoints, layer, renderer, Render
 ### Linear-light approximate shading
 
 GPU heightfield input colours now blend material/tint in linear light. Heightfield and voxel shaders apply default-style ambient/sun colour, height shading, side-face attenuation, saturation/exposure and sRGB encoding rather than shading sRGB values directly. Voxel transparent layers accumulate in linear light before grading. The optional directional/sky samples remain bounded approximations; native vectors use the same unoccluded daylight grade. The heightfield adds a cheap neighbouring-column sky term. This targets the fixed default style and does not reproduce canonical corner occlusion, water absorption, all geometry or full shadow reach. No claim of benchmark parity is made.
+
+Benchmark UI now uses aligned columns on wider displays, alternating row backgrounds, highlighted recommendations, All/GPU/CPU filters, scrolling and a copy-results button (CSV text). Failed candidates retain their recorded failure string instead of reading the latest global error at display time.

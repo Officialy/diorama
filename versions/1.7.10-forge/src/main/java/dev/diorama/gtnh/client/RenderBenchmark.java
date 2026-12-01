@@ -177,7 +177,8 @@ final class RenderBenchmark {
         }
         double ms=elapsed/1e6/(inputs.size()*2);
         Result result=new Result(mode,workers,stride,ms,p95(),measured==0?0:coverage/measured,
-            measured==0?0:precision/measured,measured==0?1:error/measured,valid&&measured>0);
+            measured==0?0:precision/measured,measured==0?1:error/measured,valid&&measured>0,
+            valid&&measured>0?"":mode.equals("GPU preview")?LegacyGpuBaker.failureReason():nativeGpu?LegacyGpuVolume.failureReason():"No valid terrain samples");
         synchronized(this){results.add(result);}
     }
 
@@ -227,5 +228,9 @@ final class RenderBenchmark {
     }
 
     record Result(String mode,int workers,int stride,double ms,double p95,double recall,double precision,
-        double error,boolean valid){}
+        double error,boolean valid,String failure){
+        Result(String mode,int workers,int stride,double ms,double p95,double recall,double precision,double error,boolean valid){
+            this(mode,workers,stride,ms,p95,recall,precision,error,valid,"");
+        }
+    }
 }
