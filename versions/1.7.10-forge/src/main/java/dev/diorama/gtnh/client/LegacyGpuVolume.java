@@ -25,6 +25,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import dev.diorama.Projection;
+import dev.diorama.data.ChunkSnapshot;
 import dev.diorama.gtnh.capture.TerrainPreview;
 
 /** Optional full-resolution voxel raymarch. Approximate lighting; never authoritative disk data. */
@@ -42,6 +43,77 @@ final class LegacyGpuVolume {
     private static int activeSlot,inFlight;
     private static long submitted,peakInFlight;
     private static float[] previousPalette,previousShapes;
+    private static final int GRID_X=9,GRID_Z=26;
+    private static final boolean ATLAS=Boolean.parseBoolean(System.getProperty("diorama.gpuChunkAtlas","true"));
+    private static final java.util.LinkedHashMap<ChunkSnapshot,short[]> PACKED=new java.util.LinkedHashMap<>(512,.75f,true);
+    private static final java.util.LinkedHashMap<ChunkSnapshot,Integer> PAGES=new java.util.LinkedHashMap<>(512,.75f,true);
+    private static int atlasTexture,atlasCapacity,nextPage=1;
+    private static long pageHits,pageUploads;
+    private static ShortBuffer pageStaging,mapStaging;
+
+    private static short[] pack(ChunkSnapshot chunk){
+        synchronized(PACKED){short[] cached=PACKED.get(chunk);if(cached!=null)return cached;}
+        short[] data=new short[65536];
+        for(int s=0;s<16;s++){
+            int[] ids=chunk.sectionIds(s);
+            if(ids==null||ids.length==1){
+                int id=ids==null?chunk.airId():ids[0];
+                java.util.Arrays.fill(data,s*4096,(s+1)*4096,(short)(id<0?65535:id));
+            }else for(int i=0;i<4096;i++)data[s*4096+i]=(short)(ids[i]<0?65535:ids[i]);
+        }
+        synchronized(PACKED){
+            if(PACKED.size()>=512)PACKED.remove(PACKED.keySet().iterator().next());
+            PACKED.put(chunk,data);
+        }
+        return data;
+    }
+
+    private static void bindAtlas(ChunkSnapshot[] chunks,short[][] packed){
+        int max=GL11.glGetInteger(GL12.GL_MAX_3D_TEXTURE_SIZE);
+        int capacity=Math.min(max,Math.max(256,Math.min(1024,Integer.getInteger("diorama.gpuChunkPages",512))));
+        if(capacity<=GRID_X*GRID_Z)throw new IllegalStateException("GPU chunk atlas too small");
+        if(atlasTexture==0||!GL11.glIsTexture(atlasTexture)){
+            atlasTexture=GL11.glGenTextures();atlasCapacity=0;
+        }
+        GL11.glBindTexture(GL12.GL_TEXTURE_3D,atlasTexture);
+        if(atlasCapacity!=capacity){
+            params(GL12.GL_TEXTURE_3D);
+            GL11.glTexParameteri(GL12.GL_TEXTURE_3D,GL12.GL_TEXTURE_WRAP_R,GL12.GL_CLAMP_TO_EDGE);
+            GL12.glTexImage3D(GL12.GL_TEXTURE_3D,0,GL30.GL_R16UI,256,256,capacity,0,
+                GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,(ByteBuffer)null);
+            atlasCapacity=capacity;nextPage=1;PAGES.clear();ALLOCATIONS.incrementAndGet();
+        }
+        java.util.Set<ChunkSnapshot> pinned=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for(ChunkSnapshot chunk:chunks)if(chunk!=null)pinned.add(chunk);
+        if(pageStaging==null)pageStaging=BufferUtils.createShortBuffer(65536);
+        if(mapStaging==null)mapStaging=BufferUtils.createShortBuffer(GRID_X*GRID_Z);
+        mapStaging.clear();
+        for(int i=0;i<chunks.length;i++){
+            ChunkSnapshot chunk=chunks[i];
+            if(chunk==null){mapStaging.put((short)0);continue;}
+            Integer page=PAGES.get(chunk);
+            if(page==null){
+                if(nextPage<atlasCapacity)page=nextPage++;
+                else{
+                    var it=PAGES.entrySet().iterator();
+                    while(it.hasNext()){
+                        var candidate=it.next();
+                        if(!pinned.contains(candidate.getKey())){page=candidate.getValue();it.remove();break;}
+                    }
+                    if(page==null)throw new IllegalStateException("GPU chunk atlas exhausted");
+                }
+                pageStaging.clear();pageStaging.put(packed[i]).flip();
+                GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D,0,0,0,page,256,256,1,
+                    GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,pageStaging);
+                PAGES.put(chunk,page);pageUploads++;UPLOAD_BYTES.addAndGet(131072);
+            }else pageHits++;
+            mapStaging.put(page.shortValue());
+        }
+        mapStaging.flip();
+        GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D,0,0,0,0,GRID_X,GRID_Z,1,
+            GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,mapStaging);
+        UPLOAD_BYTES.addAndGet(GRID_X*GRID_Z*2);
+    }
     private static ByteBuffer readStaging;
     private static ShortBuffer voxelStaging;
     private static FloatBuffer floatStaging;
@@ -53,11 +125,15 @@ final class LegacyGpuVolume {
         + "uniform usampler3D voxels; uniform sampler2D palette; uniform sampler2D tints; uniform sampler2D shapes;"
         + "uniform float top; uniform float offset; uniform vec2 pitch; uniform int samples; out vec4 outColor;"
         + "vec4 pal(int id,int plane){return texelFetch(palette,ivec2(id%256,id/256+plane*128),0);}"
-        + "uniform int depthLighting;"
+        + "uniform int depthLighting;uniform int atlasMode;uniform vec2 chunkOffset;"
+        + "uint voxelAt(ivec3 c){if(atlasMode==0)return texelFetch(voxels,c,0).r;"
+        + "ivec2 q=c.xy+ivec2(chunkOffset);ivec2 g=q/16;"
+        + "uint page=texelFetch(voxels,ivec3(g,0),0).r;if(page==0u)return 65535u;"
+        + "ivec2 local=q%16;return texelFetch(voxels,ivec3(local.y*16+local.x,c.z,int(page)),0).r;}"
         + "bool opaqueAt(vec3 p,ivec3 origin){ivec3 c=ivec3(floor(p));"
         + "if(all(equal(c,origin)))return false;"
         + "if(c.x<0||c.x>=128||c.y<0||c.y>=400||c.z<0||c.z>=int(top))return false;"
-        + "int id=int(texelFetch(voxels,c,0).r);if(id<=0||id>=32768)return false;"
+        + "int id=int(voxelAt(c));if(id<=0||id>=32768)return false;"
         + "return int(pal(id,1).a+0.5)==1&&pal(id,5).r<0.5;}"
         + "float sunlight(vec3 p,ivec3 cell){vec3 d=vec3(-0.878,0.479,0.7813);"
         + "for(int i=1;i<=24;i++){if(opaqueAt(p+d*float(i),cell))return 0.0;}return 1.0;}"
@@ -69,7 +145,7 @@ final class LegacyGpuVolume {
         + "float trans=1.0;vec3 sum=vec3(0);bool topFace=true;"
         + "for(int step=0;step<800;step++){ivec3 c=ivec3(floor(x),floor(z),floor(y));"
         + "if(c.x<0||c.x>=128||c.y<0||c.y>=400||c.z<0||c.z>=int(top))break;"
-        + "int id=int(texelFetch(voxels,c,0).r);if(id==65535)return vec4(0);"
+        + "int id=int(voxelAt(c));if(id==65535)return vec4(0);"
         + "vec3 local=vec3(fract(x),fract(y),fract(z));"
         + "float ty=max(local.y,0.0001);float tz=max(local.z/k,0.0001);float exit=min(ty,tz);"
         + "if(id>0&&id<32768){vec4 material=pal(id,1);int kind=int(material.a+0.5);"
@@ -118,7 +194,15 @@ final class LegacyGpuVolume {
     static int @Nullable [] refine(TerrainPreview.Work work, boolean enabled, boolean four) {
         if (!enabled || !LegacyGpuBaker.backendAvailable() || failed || work.key().isCave() || !PREPARING.tryAcquire()) return null;
         try {
-            short[] voxels = work.gpuVoxels();
+            int x0=(int)work.key().minU(),z0=(int)Math.floor(work.key().minV()/Projection.sin());
+            ChunkSnapshot[] chunks=ATLAS?new ChunkSnapshot[GRID_X*GRID_Z]:null;
+            short[][] packed=ATLAS?new short[GRID_X*GRID_Z][]:null;
+            if(ATLAS)for(int z=0;z<GRID_Z;z++)for(int x=0;x<GRID_X;x++){
+                int i=z*GRID_X+x;
+                ChunkSnapshot chunk=work.chunk((x0>>4)+x,(z0>>4)+z);
+                chunks[i]=chunk;if(chunk!=null)packed[i]=pack(chunk);
+            }
+            short[] voxels=ATLAS?null:work.gpuVoxels();
             float[] palette = work.gpuPalette(), tints = work.gpuTints(), shapes = work.gpuShapes();
             int top = work.topY();
             double origin = work.key().minV()/Projection.sin();
@@ -127,7 +211,7 @@ final class LegacyGpuVolume {
             Runnable request = () -> {
                 if (future.isDone()) return;
                 try {
-                    int[] pixels = bake(voxels,palette,tints,shapes,top,offset,future,four);
+                    int[] pixels = bake(voxels,chunks,packed,x0&15,z0&15,palette,tints,shapes,top,offset,future,four);
                     if (pixels != null || !readFutures.containsValue(future)) future.complete(pixels);
                 } catch (RuntimeException | LinkageError error) {
                     future.complete(null);
@@ -162,7 +246,8 @@ final class LegacyGpuVolume {
         return new StringBuilder(ClientMinimap.options().gpuRefine ? "enabled" : "off").append(", completed=").append(COMPLETED.get())
             .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed)
             .append(", uploaded MiB=").append(UPLOAD_BYTES.get()/(1024*1024)).append(", GL allocations=").append(ALLOCATIONS.get())
-            .append(", submitted=").append(submitted).append(", queued=").append(REQUEST.size()).append(", peak in-flight=").append(peakInFlight).toString();
+            .append(", atlas pages=").append(PAGES.size()).append(", page hits=").append(pageHits)
+            .append(", page uploads=").append(pageUploads).append(", submitted=").append(submitted).append(", queued=").append(REQUEST.size()).append(", peak in-flight=").append(peakInFlight).toString();
     }
 
     /** Poll independent readbacks; submit into each available slot without blocking the GL thread. */
@@ -218,7 +303,8 @@ final class LegacyGpuVolume {
         return pixels;
     }
 
-    private static int @Nullable [] bake(short[] voxels,float[] palette,float[] tints,float[] shapes,int top,float offset,
+    private static int @Nullable [] bake(short[] voxels,ChunkSnapshot[] chunks,short[][] packed,int ox,int oz,
+        float[] palette,float[] tints,float[] shapes,int top,float offset,
         CompletableFuture<int[]> future, boolean four) {
         if (!GLContext.getCapabilities().OpenGL32
             || GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING)!=0
@@ -244,6 +330,8 @@ final class LegacyGpuVolume {
             GL11.glPixelStorei(GL12.GL_UNPACK_IMAGE_HEIGHT,0);
             GL11.glPixelStorei(GL12.GL_UNPACK_SKIP_IMAGES,0);
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            if(chunks!=null)bindAtlas(chunks,packed);
+            else{
             if(textures[0]==0||!GL11.glIsTexture(textures[0])){textures[0]=GL11.glGenTextures();allocatedDepth=0;}
             GL11.glBindTexture(GL12.GL_TEXTURE_3D,textures[0]);
             params(GL12.GL_TEXTURE_3D);
@@ -259,6 +347,7 @@ final class LegacyGpuVolume {
             GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D,0,0,0,0,128,400,top,
                 GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,voxelStaging);
             UPLOAD_BYTES.addAndGet((long)voxels.length*2);
+            }
             GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT,4);
             if(!java.util.Arrays.equals(previousPalette,palette)||textures[1]==0||!GL11.glIsTexture(textures[1])){
                 floatTexture(textures,1,palette,256,768);previousPalette=palette;
@@ -289,6 +378,8 @@ final class LegacyGpuVolume {
             for(int i=1;i<4;i++){GL13.glActiveTexture(GL13.GL_TEXTURE0+i);GL11.glBindTexture(GL11.GL_TEXTURE_2D,textures[i]);}
             GL20.glUseProgram(program);
             for(int i=0;i<4;i++)GL20.glUniform1i(GL20.glGetUniformLocation(program,new String[]{"voxels","palette","tints","shapes"}[i]),i);
+            GL20.glUniform1i(GL20.glGetUniformLocation(program,"atlasMode"),chunks==null?0:1);
+            GL20.glUniform2f(GL20.glGetUniformLocation(program,"chunkOffset"),ox,oz);
             GL20.glUniform1f(GL20.glGetUniformLocation(program,"top"),top);
             GL20.glUniform1f(GL20.glGetUniformLocation(program,"offset"),offset);
             GL20.glUniform2f(GL20.glGetUniformLocation(program,"pitch"),(float)Projection.sin(),(float)Projection.cos());
@@ -318,7 +409,8 @@ final class LegacyGpuVolume {
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,read);
             if(failed){if(cachedFbo!=0)GL30.glDeleteFramebuffers(cachedFbo);cachedFbo=0;
                 for(int i=0;i<textures.length;i++){if(textures[i]!=0)GL11.glDeleteTextures(textures[i]);textures[i]=0;allocatedHeights[i]=0;}
-                allocatedDepth=0;}
+                allocatedDepth=0;
+                if(atlasTexture!=0)GL11.glDeleteTextures(atlasTexture);atlasTexture=0;atlasCapacity=0;PAGES.clear();}
             LegacyGpuBaker.restoreDrawState(state);
             for(int i=0;i<4;i++){GL13.glActiveTexture(GL13.GL_TEXTURE0+i);
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D,old2d[i]);GL11.glBindTexture(GL12.GL_TEXTURE_3D,old3d[i]);}
