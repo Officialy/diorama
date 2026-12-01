@@ -34,6 +34,10 @@ final class LegacyGpuVolume {
     private static final int SLOTS=Math.max(1,Math.min(4,Integer.getInteger("diorama.gpuVolumeSlots",3)));
     private static final Semaphore PREPARING=new Semaphore(SLOTS);
     private static volatile boolean failed;
+    private static volatile String lastFailure="none";
+    private static volatile boolean asyncReadback=Boolean.parseBoolean(System.getProperty("diorama.gpuAsyncReadback","true"));
+    static String failureReason(){return lastFailure;}
+    private static void readbackFailure(String reason){lastFailure=reason;asyncReadback=false;LOG.warn("GPU voxel: {}; subsequent jobs use synchronous readback",reason);}
     private static int program;
     private static final ArrayBlockingQueue<Runnable> REQUEST=new ArrayBlockingQueue<>(SLOTS);
     private static final AtomicLong COMPLETED = new AtomicLong(), FALLBACKS = new AtomicLong();
@@ -207,9 +211,12 @@ final class LegacyGpuVolume {
     }
 
     static int @Nullable [] refine(TerrainPreview.Work work, boolean enabled, boolean four) {
-        if (!enabled || !LegacyGpuBaker.backendAvailable() || failed || work.key().isCave() || !PREPARING.tryAcquire()) return null;
+        if(!enabled)return null;
+        if(!LegacyGpuBaker.backendAvailable()||failed){lastFailure=failed?"voxel backend disabled: "+lastFailure:LegacyGpuBaker.backendStatus();return null;}
+        if(work.key().isCave()){lastFailure="cave tile unsupported";return null;}
+        if(!PREPARING.tryAcquire()){lastFailure="voxel slots busy";return null;}
         try {
-            if(work.topY()<=0||work.topY()>256)return null;
+            if(work.topY()<=0||work.topY()>256){lastFailure="empty or invalid height";return null;}
             long prep=System.nanoTime();
             int x0=(int)work.key().minU(),z0=(int)Math.floor(work.key().minV()/Projection.sin());
             ChunkSnapshot[] chunks=ATLAS?new ChunkSnapshot[GRID_X*GRID_Z]:null;
@@ -228,15 +235,17 @@ final class LegacyGpuVolume {
             CompletableFuture<int[]> future = new CompletableFuture<>();
             Runnable request = () -> {
                 if (future.isDone()) return;
-                if(!work.stillCurrent()){future.complete(null);return;}
+                if(!work.stillCurrent()){lastFailure="stale work";future.complete(null);return;}
                 try {
                     int[] pixels = bake(voxels,chunks,packed,x0&15,z0&15,palette,tints,shapes,top,offset,future,four);
                     if (pixels != null || !readFutures.containsValue(future)) future.complete(pixels);
                 } catch (RuntimeException | LinkageError error) {
+                    lastFailure=error.getClass().getSimpleName()+": "+error.getMessage();LOG.warn("GPU voxel request failed",error);
                     future.complete(null);
                 }
             };
             if (!REQUEST.offer(request)) {
+                lastFailure="voxel queue full";
                 FALLBACKS.incrementAndGet();
                 return null;
             }
@@ -249,6 +258,7 @@ final class LegacyGpuVolume {
                 FALLBACKS.incrementAndGet();
                 return null;
             } catch (Exception unavailable) {
+                lastFailure=unavailable.getClass().getSimpleName()+": "+unavailable.getMessage();
                 FALLBACKS.incrementAndGet();
                 return null;
             } finally {
@@ -256,6 +266,7 @@ final class LegacyGpuVolume {
                 if (!future.isDone()) future.cancel(false);
             }
         } catch (RuntimeException | LinkageError unsupported) {
+            lastFailure=unsupported.getClass().getSimpleName()+": "+unsupported.getMessage();LOG.warn("GPU voxel preparation failed",unsupported);
             FALLBACKS.incrementAndGet();
             return null;
         } finally { PREPARING.release(); }
@@ -266,7 +277,8 @@ final class LegacyGpuVolume {
             .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed)
             .append(", uploaded MiB=").append(UPLOAD_BYTES.get()/(1024*1024)).append(", GL allocations=").append(ALLOCATIONS.get())
             .append(", atlas pages=").append(PAGES.size()).append(", page hits=").append(pageHits)
-            .append(", page uploads=").append(pageUploads).append(", submitted=").append(submitted).append(", queued=").append(REQUEST.size()).append(", peak in-flight=").append(peakInFlight)
+            .append(", page uploads=").append(pageUploads).append(", submitted=").append(submitted).append(", readback=").append(asyncReadback?"PBO":"sync").append(", last failure=").append(lastFailure)
+            .append(", queued=").append(REQUEST.size()).append(", peak in-flight=").append(peakInFlight)
             .append(", prep us/job=").append(PREP_NS.get()/Math.max(1,PREP_COUNT.get())/1000)
             .append(", submit us/job=").append(SUBMIT_NS.get()/Math.max(1,submitted)/1000).toString();
     }
@@ -277,7 +289,7 @@ final class LegacyGpuVolume {
             if(readFence[slot]==null)continue;
             try{poll(slot);}catch(RuntimeException|LinkageError failure){
                 CompletableFuture<int[]> future=readFutures.remove(slot);if(future!=null)future.complete(null);
-                failed=true;LOG.warn("GPU fence polling failed",failure);
+                readbackFailure(failure.getClass().getSimpleName()+": "+failure.getMessage());
                 try{clearReadback(slot);}catch(RuntimeException|LinkageError ignored){readFence[slot]=null;}
             }
         }
@@ -300,7 +312,7 @@ final class LegacyGpuVolume {
         int previous=GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
         try{
             if(future==null||future.isDone())return;
-            if(status==GL32.GL_WAIT_FAILED){future.complete(null);return;}
+            if(status==GL32.GL_WAIT_FAILED){readbackFailure("voxel fence wait failed");future.complete(null);return;}
             int bytes=Projection.TILE_PIXELS*Projection.TILE_PIXELS*4;
             if(readStaging==null)readStaging=BufferUtils.createByteBuffer(bytes);
             readStaging.clear();
@@ -308,7 +320,7 @@ final class LegacyGpuVolume {
             GL15.glGetBufferSubData(GL21.GL_PIXEL_PACK_BUFFER,0L,readStaging);
             future.complete(decode(readStaging));
         }catch(RuntimeException|LinkageError failure){
-            if(future!=null)future.complete(null);failed=true;LOG.warn("GPU voxel readback failed",failure);
+            if(future!=null)future.complete(null);readbackFailure(failure.getClass().getSimpleName()+": "+failure.getMessage());
         }finally{GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,previous);clearReadback(slot);}
     }
 
@@ -327,11 +339,9 @@ final class LegacyGpuVolume {
     private static int @Nullable [] bake(short[] voxels,ChunkSnapshot[] chunks,short[][] packed,int ox,int oz,
         float[] palette,float[] tints,float[] shapes,int top,float offset,
         CompletableFuture<int[]> future, boolean four) {
-        if (!GLContext.getCapabilities().OpenGL32
-            || GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING)!=0
-            || GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING)!=0
-            || GL11.glGetInteger(GL12.GL_MAX_3D_TEXTURE_SIZE)<400
-            || GL11.glGetInteger(GL11.GL_MAX_TEXTURE_SIZE)<Math.max(768,shapes.length/128)) return null;
+        if(!GLContext.getCapabilities().OpenGL32||GL11.glGetInteger(GL12.GL_MAX_3D_TEXTURE_SIZE)<400
+            ||GL11.glGetInteger(GL11.GL_MAX_TEXTURE_SIZE)<Math.max(768,shapes.length/128)){lastFailure="GL texture limits";return null;}
+        int oldPack=GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING),oldUnpack=GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
         int draw=GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING),read=GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int active=GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         int[] old2d=new int[4], old3d=new int[4], textures=cachedTextures;
@@ -343,6 +353,7 @@ final class LegacyGpuVolume {
         try {
             if(program==0||!GL20.glIsProgram(program))program=LegacyGpuBaker.shaderProgram(VERTEX,FRAGMENT);
             LegacyGpuBaker.prepareDrawState();
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,0);GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER,0);
             GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT,2);
             GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH,0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS,0);
@@ -410,6 +421,11 @@ final class LegacyGpuVolume {
             GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT,4);GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH,0);
             GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS,0);GL11.glPixelStorei(GL11.GL_PACK_SKIP_PIXELS,0);
             int slot=activeSlot;
+            if(!asyncReadback){
+                if(readStaging==null)readStaging=BufferUtils.createByteBuffer(edge*edge*4);
+                readStaging.clear();GL11.glReadPixels(0,0,edge,edge,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,readStaging);
+                return decode(readStaging);
+            }
             try{
                 if(readPbo[slot]==0){
                     readPbo[slot]=GL15.glGenBuffers();
@@ -418,13 +434,19 @@ final class LegacyGpuVolume {
                 }else GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,readPbo[slot]);
                 GL11.glReadPixels(0,0,edge,edge,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,0L);
                 GLSync fence=GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE,0);
-                if(fence==null)return null;
+                if(fence==null)throw new IllegalStateException("voxel fence allocation failed");
                 readFence[slot]=fence;readFutures.put(slot,future);inFlight++;submitted++;
                 peakInFlight=Math.max(peakInFlight,inFlight);
                 return null;
+            }catch(RuntimeException|LinkageError failure){
+                readbackFailure(failure.getClass().getSimpleName()+": "+failure.getMessage());
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,0);
+                if(readStaging==null)readStaging=BufferUtils.createByteBuffer(edge*edge*4);
+                readStaging.clear();GL11.glReadPixels(0,0,edge,edge,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,readStaging);
+                return decode(readStaging);
             }finally{GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,0);}
         } catch(RuntimeException|LinkageError failure){
-            failed=true;LOG.warn("GPU voxel refinement disabled; falling back to CPU",failure);return null;
+            failed=true;lastFailure=failure.getClass().getSimpleName()+": "+failure.getMessage();LOG.warn("GPU voxel refinement disabled; falling back to CPU",failure);return null;
         } finally {
             GL20.glUseProgram(0);GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER,draw);
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,read);
@@ -432,6 +454,7 @@ final class LegacyGpuVolume {
                 for(int i=0;i<textures.length;i++){if(textures[i]!=0)GL11.glDeleteTextures(textures[i]);textures[i]=0;allocatedHeights[i]=0;}
                 allocatedDepth=0;
                 if(atlasTexture!=0)GL11.glDeleteTextures(atlasTexture);atlasTexture=0;atlasCapacity=0;PAGES.clear();}
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,oldPack);GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER,oldUnpack);
             LegacyGpuBaker.restoreDrawState(state);
             for(int i=0;i<4;i++){GL13.glActiveTexture(GL13.GL_TEXTURE0+i);
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D,old2d[i]);GL11.glBindTexture(GL12.GL_TEXTURE_3D,old3d[i]);}

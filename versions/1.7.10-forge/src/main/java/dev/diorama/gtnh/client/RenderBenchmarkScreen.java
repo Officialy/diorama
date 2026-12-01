@@ -62,7 +62,7 @@ final class RenderBenchmarkScreen extends GuiScreen {
                 var r=rows.get(i);
                 String line=String.format(Locale.ROOT,"%s %dW%s | %.1fms/tile | p95 %.1f | %.0f/%.0f%% | RGB %.2f",
                     r.mode(),r.workers(),r.stride()==0?"":"/"+r.stride(),r.ms(),r.p95(),r.recall()*100,r.precision()*100,r.error());
-                drawString(fontRendererObj,fontRendererObj.trimStringToWidth(r.valid()?line:r.mode()+" - unsupported/fallback",width-12),
+                drawString(fontRendererObj,fontRendererObj.trimStringToWidth(r.valid()?line:r.mode()+" "+r.workers()+"W - "+(r.mode().equals("GPU preview")?LegacyGpuBaker.failureReason():r.mode().startsWith("GPU")?LegacyGpuVolume.failureReason():"unsupported/fallback"),width-12),
                     6,yy,r.valid()?0xFFE0E0E0:0xFFFF7777);
                 yy+=12;
             }

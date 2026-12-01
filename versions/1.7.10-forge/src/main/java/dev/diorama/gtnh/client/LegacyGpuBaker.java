@@ -44,6 +44,10 @@ final class LegacyGpuBaker {
     private static long previewBatches,previewSubmitted,previewPeak;
     private static final AtomicLong PREP_NS=new AtomicLong(),PREP_COUNT=new AtomicLong(),SUBMIT_NS=new AtomicLong();
     private static int previewInFlight;
+    private static volatile String lastFailure="none";
+    private static volatile boolean asyncReadback=Boolean.parseBoolean(System.getProperty("diorama.gpuAsyncReadback","true"));
+    static String failureReason(){return lastFailure;}
+    private static void readbackFailure(String reason){lastFailure=reason;asyncReadback=false;LOG.warn("GPU preview: {}; subsequent jobs use synchronous readback",reason);}
     static int batchSize(){return BATCH;}
     private static final AtomicLong COMPLETED = new AtomicLong(), FALLBACKS = new AtomicLong();
     private static final int SIZE = 128;
@@ -159,7 +163,10 @@ final class LegacyGpuBaker {
     }
 
     private static int @Nullable [] requestPreview(TerrainPreview.Work work,boolean enabled,boolean resident){
-        if(!enabled||!backendAllowed||failed||work.key().isCave()||!PREVIEW_SLOTS.tryAcquire())return null;
+        if(!enabled)return null;
+        if(!backendAllowed||failed){lastFailure=failed?"preview backend disabled: "+lastFailure:backendStatus;return null;}
+        if(work.key().isCave()){lastFailure="cave tile unsupported";return null;}
+        if(!PREVIEW_SLOTS.tryAcquire()){lastFailure="preview slots busy";return null;}
         CompletableFuture<int[]> future=new CompletableFuture<>();
         Runnable request=null;
         try{
@@ -171,17 +178,17 @@ final class LegacyGpuBaker {
             request=()->{
                 if(future.isDone())return;
                 try{
-                    if(!backendAllowed||failed||!work.stillCurrent()){future.complete(null);return;}
+                    if(!backendAllowed||failed||!work.stillCurrent()){lastFailure=!work.stillCurrent()?"stale work":backendStatus;future.complete(null);return;}
                     int[] result=bake(columns,offset,Math.max(0,work.topY()),resident,future);
                     if(result!=null||!previewReads.containsValue(future))future.complete(result);
-                }catch(RuntimeException|LinkageError failure){future.complete(null);}
+                }catch(RuntimeException|LinkageError failure){lastFailure=failure.getClass().getSimpleName()+": "+failure.getMessage();LOG.warn("GPU preview request failed",failure);future.complete(null);}
             };
-            if(!PENDING.offer(request))return null;
+            if(!PENDING.offer(request)){lastFailure="preview queue full";return null;}
             int[] result=future.get(3000,TimeUnit.MILLISECONDS);
             if(result!=null)COMPLETED.incrementAndGet();else FALLBACKS.incrementAndGet();
             return result;
         }catch(InterruptedException interrupted){Thread.currentThread().interrupt();return null;}
-        catch(Exception|LinkageError failure){FALLBACKS.incrementAndGet();return null;}
+        catch(Exception|LinkageError failure){lastFailure=failure.getClass().getSimpleName()+": "+failure.getMessage();FALLBACKS.incrementAndGet();return null;}
         finally{
             if(request!=null)PENDING.remove(request);
             if(!future.isDone())future.cancel(false);
@@ -199,13 +206,13 @@ final class LegacyGpuBaker {
             int previous=GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
             try{
                 if(future==null||future.isDone())continue;
-                if(status==GL32.GL_WAIT_FAILED){future.complete(null);continue;}
+                if(status==GL32.GL_WAIT_FAILED){readbackFailure("preview fence wait failed");future.complete(null);continue;}
                 if(pixelStaging==null)pixelStaging=BufferUtils.createByteBuffer(SIZE*SIZE*4);
                 pixelStaging.clear();
                 GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,previewPbo[slot]);
                 GL15.glGetBufferSubData(GL21.GL_PIXEL_PACK_BUFFER,0L,pixelStaging);
                 future.complete(decodePreview(pixelStaging));
-            }catch(RuntimeException|LinkageError failure){if(future!=null)future.complete(null);failed=true;}
+            }catch(RuntimeException|LinkageError failure){readbackFailure(failure.getClass().getSimpleName()+": "+failure.getMessage());if(future!=null)future.complete(null);}
             finally{
                 GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,previous);
                 GL32.glDeleteSync(fence);previewFence[slot]=null;previewInFlight--;
@@ -272,6 +279,7 @@ final class LegacyGpuBaker {
             .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed)
             .append(", resident previews=").append(residentCompleted).append(", live resident=").append(RESIDENT.size())
             .append(", batches=").append(previewBatches).append(", submissions=").append(previewSubmitted)
+            .append(", readback=").append(asyncReadback?"PBO":"sync").append(", last failure=").append(lastFailure)
             .append(", queued=").append(PENDING.size()).append(", peak in-flight=").append(previewPeak)
             .append(", prep us/job=").append(PREP_NS.get()/Math.max(1,PREP_COUNT.get())/1000)
             .append(", submit us/job=").append(SUBMIT_NS.get()/Math.max(1,previewSubmitted)/1000).toString();
@@ -361,9 +369,8 @@ final class LegacyGpuBaker {
     }
 
     private static int @Nullable [] bake(float[] data,float offset,int top,boolean resident,CompletableFuture<int[]> future) {
-        if (!GLContext.getCapabilities().OpenGL32
-            || GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING) != 0
-            || GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING) != 0) return null;
+        if(!GLContext.getCapabilities().OpenGL32){lastFailure="OpenGL 3.2 unavailable";return null;}
+        int oldPack=GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING),oldUnpack=GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
         int draw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
         int read = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int active = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
@@ -375,6 +382,7 @@ final class LegacyGpuBaker {
         try {
             if (program == 0||!GL20.glIsProgram(program)) program = shaderProgram(VERTEX, FRAGMENT);
             prepareDrawState();
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,0);GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER,0);
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             if(previewInput==0||!GL11.glIsTexture(previewInput)){
                 previewInput=GL11.glGenTextures();GL11.glBindTexture(GL11.GL_TEXTURE_2D,previewInput);textureParams();
@@ -425,6 +433,11 @@ final class LegacyGpuBaker {
             GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH,0);
             GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS,0);
             GL11.glPixelStorei(GL11.GL_PACK_SKIP_PIXELS,0);
+            if(!asyncReadback){
+                if(pixelStaging==null)pixelStaging=BufferUtils.createByteBuffer(SIZE*SIZE*4);
+                pixelStaging.clear();GL11.glReadPixels(0,0,SIZE,SIZE,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,pixelStaging);
+                return decodePreview(pixelStaging);
+            }
             try{
                 if(previewPbo[slot]==0){
                     previewPbo[slot]=GL15.glGenBuffers();
@@ -433,13 +446,19 @@ final class LegacyGpuBaker {
                 }else GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,previewPbo[slot]);
                 GL11.glReadPixels(0,0,SIZE,SIZE,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,0L);
                 GLSync fence=GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE,0);
-                if(fence==null)return null;
+                if(fence==null)throw new IllegalStateException("preview fence allocation failed");
                 previewFence[slot]=fence;previewReads.put(slot,future);previewInFlight++;
                 previewPeak=Math.max(previewPeak,previewInFlight);
                 return null;
+            }catch(RuntimeException|LinkageError failure){
+                readbackFailure(failure.getClass().getSimpleName()+": "+failure.getMessage());
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,0);
+                if(pixelStaging==null)pixelStaging=BufferUtils.createByteBuffer(SIZE*SIZE*4);
+                pixelStaging.clear();GL11.glReadPixels(0,0,SIZE,SIZE,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,pixelStaging);
+                return decodePreview(pixelStaging);
             }finally{GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,0);}
         } catch (RuntimeException | LinkageError failure) {
-            failed = true;
+            failed = true;lastFailure=failure.getClass().getSimpleName()+": "+failure.getMessage();
             LOG.warn("Experimental GPU preview disabled; falling back to CPU", failure);
             return null;
         } finally {
@@ -447,6 +466,7 @@ final class LegacyGpuBaker {
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, draw);
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, read);
             if (resident&&output!=0)GL11.glDeleteTextures(output);
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,oldPack);GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER,oldUnpack);
             restoreDrawState(state);
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousTexture);

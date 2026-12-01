@@ -377,3 +377,7 @@ The atlas page table additionally carries a 16-bit non-air section mask per chun
 ### Stable vector updates
 
 Native and raster-derived vector jobs retain the last successful geometry while replacements are built, with a 500ms minimum refresh interval. The nearest 32 visible detail tiles are eligible for native meshes; visible entries are not evicted to satisfy another visible request. VBO cache eviction protects geometry drawn in the current and preceding frame, and allows up to 96 buffers / 6.5 million vertices (approximately 149 MiB of packed vertex data at the limit). This addresses identified mesh churn; client testing is still required.
+
+### GPU compatibility diagnostics
+
+GPU submissions now temporarily unbind and restore external pack/unpack buffers instead of refusing any nonzero binding. Preview and voxel readback faults switch to a synchronous compatibility path rather than permanently disabling the entire renderer; `-Ddiorama.gpuAsyncReadback=false` explicitly selects that path for testing. Status and benchmark failure rows expose the last recorded backend failure reason (shared across candidates of the same GPU backend). This is a defensive fix for potential runtime incompatibilities, not proof of the specific failure seen on the user's Angelica instance.
