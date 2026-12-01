@@ -42,6 +42,7 @@ final class LegacyGpuBaker {
     private static final java.util.Map<Integer,CompletableFuture<int[]>> previewReads=new java.util.HashMap<>();
     private static int previewInput,previewOutput,previewFbo;
     private static long previewBatches,previewSubmitted,previewPeak;
+    private static final AtomicLong PREP_NS=new AtomicLong(),PREP_COUNT=new AtomicLong(),SUBMIT_NS=new AtomicLong();
     private static int previewInFlight;
     static int batchSize(){return BATCH;}
     private static final AtomicLong COMPLETED = new AtomicLong(), FALLBACKS = new AtomicLong();
@@ -133,16 +134,14 @@ final class LegacyGpuBaker {
     }
     private static final String VERTEX = "#version 150\nvoid main(){vec2 p=vec2((gl_VertexID==1)?3.0:-1.0,(gl_VertexID==2)?3.0:-1.0);gl_Position=vec4(p,0,1);}";
     private static final String FRAGMENT = "#version 150\nout vec4 outColor;\n"
-        + "uniform sampler2D columns; uniform vec2 pitch; uniform float offset;\n"
-        + "void main(){float u=floor(gl_FragCoord.x); float v=gl_FragCoord.y;"
-        + "float previous=-1.0; for(int i=256;i>=0;i--){float y=float(i);"
-        + "float z=floor(offset+(v+y*pitch.y)/pitch.x);"
-        + "if(z<0.0||z>=400.0)break;"
-        + "vec4 c=texture(columns,vec2((u+0.5)/128.0,(z+0.5)/400.0));"
-        + "if(c.a<-1.5){outColor=vec4(0.0);return;}"
-        + "if(c.a>0.0&&y<=c.a){float side=previous>0.0&&c.a-previous>1.5?0.68:0.95;"
-        + "outColor=vec4(c.rgb*side,1.0);return;}previous=c.a;}"
-        + "outColor=vec4(0.0);}";
+        + "uniform sampler2D columns;uniform vec2 pitch;uniform float offset;uniform float top;"
+        + "void main(){int x=int(gl_FragCoord.x);float v=gl_FragCoord.y;"
+        + "float y=top+0.0001;float k=pitch.y/pitch.x;float z=offset+(v+y*pitch.y)/pitch.x;"
+        + "for(int i=0;i<400;i++){int row=int(floor(z));if(y<0.0||row<0||row>=400)break;"
+        + "vec4 c=texelFetch(columns,ivec2(x,row),0);if(c.a<-1.5){outColor=vec4(0);return;}"
+        + "float dy=max(fract(z)/k,0.0001);float bottom=max(0.0,y-dy);"
+        + "if(c.a>0.0&&c.a>=bottom){outColor=vec4(c.rgb*(c.a>y?0.68:0.95),1);return;}"
+        + "y-=dy+0.0001;z-=(dy+0.0001)*k;}outColor=vec4(0);}";
 
     private LegacyGpuBaker() {}
 
@@ -164,14 +163,16 @@ final class LegacyGpuBaker {
         CompletableFuture<int[]> future=new CompletableFuture<>();
         Runnable request=null;
         try{
+            long prep=System.nanoTime();
             float[] columns=work.gpuColumns();
+            PREP_NS.addAndGet(System.nanoTime()-prep);PREP_COUNT.incrementAndGet();
             double origin=work.key().minV()/Projection.sin();
             float offset=(float)(origin-Math.floor(origin));
             request=()->{
                 if(future.isDone())return;
                 try{
                     if(!backendAllowed||failed||!work.stillCurrent()){future.complete(null);return;}
-                    int[] result=bake(columns,offset,resident,future);
+                    int[] result=bake(columns,offset,Math.max(0,work.topY()),resident,future);
                     if(result!=null||!previewReads.containsValue(future))future.complete(result);
                 }catch(RuntimeException|LinkageError failure){future.complete(null);}
             };
@@ -250,7 +251,7 @@ final class LegacyGpuBaker {
             int cap=paced?1:BATCH;
             for(int k=0;k<cap&&previewInFlight<previewFence.length;k++){
                 Runnable task=PENDING.poll();if(task==null)break;
-                task.run();submitted++;
+                long submit=System.nanoTime();task.run();SUBMIT_NS.addAndGet(System.nanoTime()-submit);submitted++;
                 if(System.nanoTime()-began>3_000_000L&&!RenderBenchmark.active())break;
             }
             if(submitted>0){previewBatches++;previewSubmitted+=submitted;GL11.glFlush();}
@@ -271,7 +272,9 @@ final class LegacyGpuBaker {
             .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed)
             .append(", resident previews=").append(residentCompleted).append(", live resident=").append(RESIDENT.size())
             .append(", batches=").append(previewBatches).append(", submissions=").append(previewSubmitted)
-            .append(", queued=").append(PENDING.size()).append(", peak in-flight=").append(previewPeak).toString();
+            .append(", queued=").append(PENDING.size()).append(", peak in-flight=").append(previewPeak)
+            .append(", prep us/job=").append(PREP_NS.get()/Math.max(1,PREP_COUNT.get())/1000)
+            .append(", submit us/job=").append(SUBMIT_NS.get()/Math.max(1,previewSubmitted)/1000).toString();
     }
 
     // Explicit state snapshot: attribute stacks and fixed-function alpha test are invalid in core GL.
@@ -357,7 +360,7 @@ final class LegacyGpuBaker {
         return id;
     }
 
-    private static int @Nullable [] bake(float[] data,float offset,boolean resident,CompletableFuture<int[]> future) {
+    private static int @Nullable [] bake(float[] data,float offset,int top,boolean resident,CompletableFuture<int[]> future) {
         if (!GLContext.getCapabilities().OpenGL32
             || GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING) != 0
             || GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING) != 0) return null;
@@ -412,6 +415,7 @@ final class LegacyGpuBaker {
             GL20.glUniform1i(GL20.glGetUniformLocation(program, "columns"), 0);
             GL20.glUniform2f(GL20.glGetUniformLocation(program, "pitch"), (float) Projection.sin(), (float) Projection.cos());
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "offset"), offset);
+            GL20.glUniform1f(GL20.glGetUniformLocation(program,"top"),top);
             drawTriangle();
             if(resident){int ticket=publishResident(output);output=0;return new int[]{ticket};}
             int slot=0;

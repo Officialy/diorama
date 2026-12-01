@@ -49,6 +49,8 @@ final class LegacyGpuVolume {
     private static final java.util.LinkedHashMap<ChunkSnapshot,Integer> PAGES=new java.util.LinkedHashMap<>(512,.75f,true);
     private static int atlasTexture,atlasCapacity,nextPage=1;
     private static long pageHits,pageUploads;
+    private static final AtomicLong PREP_NS=new AtomicLong(),PREP_COUNT=new AtomicLong(),SUBMIT_NS=new AtomicLong();
+    static void clearChunkPages(){synchronized(PACKED){PACKED.clear();}PAGES.clear();nextPage=1;previousPalette=null;previousShapes=null;}
     private static ShortBuffer pageStaging,mapStaging;
 
     private static short[] pack(ChunkSnapshot chunk){
@@ -194,6 +196,8 @@ final class LegacyGpuVolume {
     static int @Nullable [] refine(TerrainPreview.Work work, boolean enabled, boolean four) {
         if (!enabled || !LegacyGpuBaker.backendAvailable() || failed || work.key().isCave() || !PREPARING.tryAcquire()) return null;
         try {
+            if(work.topY()<=0||work.topY()>256)return null;
+            long prep=System.nanoTime();
             int x0=(int)work.key().minU(),z0=(int)Math.floor(work.key().minV()/Projection.sin());
             ChunkSnapshot[] chunks=ATLAS?new ChunkSnapshot[GRID_X*GRID_Z]:null;
             short[][] packed=ATLAS?new short[GRID_X*GRID_Z][]:null;
@@ -204,12 +208,14 @@ final class LegacyGpuVolume {
             }
             short[] voxels=ATLAS?null:work.gpuVoxels();
             float[] palette = work.gpuPalette(), tints = work.gpuTints(), shapes = work.gpuShapes();
+            PREP_NS.addAndGet(System.nanoTime()-prep);PREP_COUNT.incrementAndGet();
             int top = work.topY();
             double origin = work.key().minV()/Projection.sin();
             float offset = (float)(origin-Math.floor(origin));
             CompletableFuture<int[]> future = new CompletableFuture<>();
             Runnable request = () -> {
                 if (future.isDone()) return;
+                if(!work.stillCurrent()){future.complete(null);return;}
                 try {
                     int[] pixels = bake(voxels,chunks,packed,x0&15,z0&15,palette,tints,shapes,top,offset,future,four);
                     if (pixels != null || !readFutures.containsValue(future)) future.complete(pixels);
@@ -247,7 +253,9 @@ final class LegacyGpuVolume {
             .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed)
             .append(", uploaded MiB=").append(UPLOAD_BYTES.get()/(1024*1024)).append(", GL allocations=").append(ALLOCATIONS.get())
             .append(", atlas pages=").append(PAGES.size()).append(", page hits=").append(pageHits)
-            .append(", page uploads=").append(pageUploads).append(", submitted=").append(submitted).append(", queued=").append(REQUEST.size()).append(", peak in-flight=").append(peakInFlight).toString();
+            .append(", page uploads=").append(pageUploads).append(", submitted=").append(submitted).append(", queued=").append(REQUEST.size()).append(", peak in-flight=").append(peakInFlight)
+            .append(", prep us/job=").append(PREP_NS.get()/Math.max(1,PREP_COUNT.get())/1000)
+            .append(", submit us/job=").append(SUBMIT_NS.get()/Math.max(1,submitted)/1000).toString();
     }
 
     /** Poll independent readbacks; submit into each available slot without blocking the GL thread. */
@@ -265,7 +273,7 @@ final class LegacyGpuVolume {
         for(int slot=0;slot<SLOTS;slot++){
             if(readFence[slot]!=null)continue;
             Runnable request=REQUEST.poll();if(request==null)break;
-            activeSlot=slot;request.run();
+            activeSlot=slot;long submit=System.nanoTime();request.run();SUBMIT_NS.addAndGet(System.nanoTime()-submit);
             if(System.nanoTime()-started>4_000_000L&&!RenderBenchmark.active())break;
         }
         if(inFlight>0)GL11.glFlush();

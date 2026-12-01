@@ -169,9 +169,9 @@ try:
         for x in range(128):
             i=(z*128+x)*4
             columns[i]=1
-            columns[i+3]=16 if x<64 else -2
+            columns[i+3]=16 if x<64 and z<80 else -2
     texture(0,0x0DE1,128,400,columns)
-    uniforms(p,{"columns":0,"pitch":pitch,"offset":0.0})
+    uniforms(p,{"columns":0,"pitch":pitch,"offset":0.0,"top":16.0})
     triangle(128)
     known,unknown=pixel(20,20),pixel(100,20)
     assert known[0]>100 and known[3]==255 and unknown[3]==0,(known,unknown)

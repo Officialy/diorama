@@ -946,6 +946,7 @@ public final class ClientMinimap {
         persistent = false;
         discardJob();
         LegacyGpuBaker.clearResident();
+        LegacyGpuVolume.clearChunkPages();
         LegacyVectorRenderer.clear();
         nativeCache.clear();
         completedBakes = provisionalBakes = coarseBakes = bakeSequence = 0;
