@@ -387,3 +387,7 @@ Vector geometry swaps are additionally deferred until the replacement has actual
 ### Angelica 2.2.46 texture upload compatibility
 
 The transformed GLSMTextures methods do not implement FloatBuffer glTexSubImage2D or ShortBuffer glTexSubImage3D. All GPU terrain subimage uploads now use reusable native-order direct ByteBuffers, populated through typed views without additional copies, with explicit byte limits. Floating point RGBA32F and unsigned-short R16UI formats are unchanged. This covers preview columns, voxel atlas pages/table, dense volume fallback, material palette, tint and shape textures. The preview failure reason is retained after backend disable. CI disassembles packaged GPU classes to assert texture-upload descriptors are supported by the pinned Angelica API; Mesa tests remain separate. This checks linkage signatures, not execution inside Angelica.
+
+### Consistent shading
+
+A new persistent rendering preference (default on, `-Ddiorama.consistentShading=true`) preserves confirmed CPU pixels over approximate GPU previews and refinement, uses approximate results only as gap coverage, and schedules canonical refinement even for session-only maps. When confirmed history already exists, dirty updates go directly to the CPU canonical path. This avoids replacing previously shaded terrain with flat GPU approximations; newly explored gaps may still be temporarily approximate. Turning off the preference restores the former performance-first behaviour. Native vector mode remains intentionally stylised and is not canonical lighting.

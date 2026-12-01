@@ -550,7 +550,8 @@ public final class ClientMinimap {
                     && entry.top == work.topY()
                     && !entry.dirty.isEmpty()
                     ? DirtyTerrainTiles.batch(entry.dirty,PATCH_BATCH) : null;
-                boolean canonical = TerrainPreviewFrame.requiresCanonical(persistent,selected.isCave(),entry.gpuApproximate);
+                boolean canonical = TerrainPreviewFrame.requiresCanonical(persistent,selected.isCave(),entry.gpuApproximate,options.consistentShading);
+                if(options.consistentShading&&history!=null&&!coarse)canonical=true;
                 int previewStride = LegacyGpuBaker.adaptiveStride(options.stride,
                     coarse&&entry.pixels==null&&chooseMissing(live)!=null);
                 boolean resident=coarse&&history==null&&!options.svg&&!mc.gameSettings.anaglyph&&options.gpuPreview
@@ -661,7 +662,7 @@ public final class ClientMinimap {
         for (TileKey key : wanted) {
             CachedTile entry = tiles.get(key);
             if (entry != null && entry.job == null && (entry.coarseShown
-                || TerrainPreviewFrame.requiresCanonical(persistent,key.isCave(),entry.gpuApproximate)) && entry.lastAttempt < oldest) {
+                || TerrainPreviewFrame.requiresCanonical(persistent,key.isCave(),entry.gpuApproximate,options.consistentShading)) && entry.lastAttempt < oldest) {
                 oldest = entry.lastAttempt;
                 selected = key;
             }
@@ -730,7 +731,8 @@ public final class ClientMinimap {
                 entry.needsFull = true;
                 entry.savePending = false;
                 if (frame.detail() != null) {
-                    entry.pixels = frame.detail();
+                    entry.pixels = options.consistentShading
+                        ? PreviewTileStore.retain(frame.detail(),entry.confirmedPixels):frame.detail();
                     entry.pendingUpload = null;
                 }
                 coarseBakes++;
@@ -744,10 +746,12 @@ public final class ClientMinimap {
                 if (!entry.coarseShown && !entry.gpuApproximate) entry.confirmedPixels = entry.pixels;
                 entry.gpuApproximate = true;
                 entry.coarseShown = false;
-                entry.pixels = PreviewTileStore.retain(entry.pixels,frame.detail());
+                entry.pixels = options.consistentShading
+                    ? PreviewTileStore.retain(PreviewTileStore.retain(entry.pixels,frame.detail()),entry.confirmedPixels)
+                    : PreviewTileStore.retain(entry.pixels,frame.detail());
                 entry.pendingUpload = null;
                 entry.savePending = false;
-                entry.needsFull = !stable || TerrainPreviewFrame.requiresCanonical(persistent,key.isCave(),true);
+                entry.needsFull = !stable || TerrainPreviewFrame.requiresCanonical(persistent,key.isCave(),true,options.consistentShading);
                 entry.top = entry.jobTop;
                 if (stable) {
                     entry.dirty.clear();
@@ -762,7 +766,9 @@ public final class ClientMinimap {
                 entry.confirmedPixels = frame.detail();
                 entry.coarseShown = true;
                 entry.gpuApproximate = false;
-                entry.pixels = PreviewTileStore.retain(entry.pixels, frame.detail());
+                entry.pixels = options.consistentShading
+                    ? PreviewTileStore.retain(entry.confirmedPixels,frame.detail())
+                    : PreviewTileStore.retain(entry.pixels, frame.detail());
                 entry.pendingUpload = null;
                 entry.needsFull = true;
                 entry.savePending = false;

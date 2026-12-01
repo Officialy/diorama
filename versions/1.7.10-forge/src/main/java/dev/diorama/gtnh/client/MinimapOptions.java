@@ -45,6 +45,7 @@ final class MinimapOptions {
     volatile boolean fast = Boolean.parseBoolean(System.getProperty("diorama.fastBake", "true"));
     volatile boolean gpuPreview = Boolean.parseBoolean(System.getProperty("diorama.gpuBake", "false"));
     volatile boolean gpuRefine = Boolean.parseBoolean(System.getProperty("diorama.gpuRefine", "false"));
+    volatile boolean consistentShading=Boolean.parseBoolean(System.getProperty("diorama.consistentShading","true"));
     volatile boolean gpuFour = Boolean.parseBoolean(System.getProperty("diorama.gpuFourSamples", "false"));
     private int size = DEFAULT_SIZE;
 
@@ -105,6 +106,7 @@ final class MinimapOptions {
         gpuPreview = Boolean.parseBoolean(props.getProperty("gpuPreview", Boolean.toString(gpuPreview)));
         gpuRefine = Boolean.parseBoolean(props.getProperty("gpuRefine", Boolean.toString(gpuRefine)));
         gpuFour = Boolean.parseBoolean(props.getProperty("gpuFour", Boolean.toString(gpuFour)));
+        consistentShading=Boolean.parseBoolean(props.getProperty("consistentShading",Boolean.toString(consistentShading)));
         String value = props.getProperty("size", "");
         size = "64".equals(value) ? 64 : "128".equals(value) ? 128 : DEFAULT_SIZE;
     }
@@ -138,6 +140,7 @@ final class MinimapOptions {
         props.setProperty("gpuPreview", Boolean.toString(gpuPreview));
         props.setProperty("gpuRefine", Boolean.toString(gpuRefine));
         props.setProperty("gpuFour", Boolean.toString(gpuFour));
+        props.setProperty("consistentShading",Boolean.toString(consistentShading));
         Path parent = Files.createDirectories(file.getParent());
         Path temp = Files.createTempFile(parent, "diorama-minimap-", ".tmp");
         try {

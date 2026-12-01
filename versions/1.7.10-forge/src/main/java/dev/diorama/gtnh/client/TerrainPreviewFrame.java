@@ -65,6 +65,10 @@ record TerrainPreviewFrame(int @Nullable [] detail, int @Nullable [] overview, @
         return persistent&&!cave&&gpuApproximate;
     }
 
+    static boolean requiresCanonical(boolean persistent,boolean cave,boolean gpuApproximate,boolean consistent) {
+        return requiresCanonical(persistent,cave,gpuApproximate)||consistent&&!cave&&gpuApproximate;
+    }
+
     void save(PreviewTileStore store, TileKey key) throws IOException {
         if (this.gpuApproximate||this.residentTicket!=0) throw new IllegalStateException("Approximate GPU terrain cannot be persisted");
         if (!this.needsSave) return;
