@@ -36,6 +36,7 @@ public final class SharedTileIoProbe {
             coalesceAndBound(temp);
             lockChanged(temp);
             overviewFromDetail(temp);
+            cancelOffscreen(temp);
         } finally {
             Path[] paths;
             try (Stream<Path> tree = Files.walk(temp)) {
@@ -51,6 +52,27 @@ public final class SharedTileIoProbe {
         }
         System.out.println("FIXTURE-SHA256=" + hex);
         System.out.println("PASS shared tile I/O: main-thread drain, session reset, bounded coalescing, OMT, lock");
+    }
+
+    private static void cancelOffscreen(Path temp) throws Exception {
+        SharedTileIo io=new SharedTileIo();
+        PreviewTileStore store=new PreviewTileStore(temp.resolve("cancel-offscreen"));
+        Gate gate=new Gate();
+        io=new SharedTileIo(gate::beforeIo);
+        io.reset(store);
+        try {
+            require(io.read(DETAIL),"first read");
+            gate.awaitStart();
+            require(io.read(key(1))&&io.read(key(2)),"queued viewport reads");
+            require(io.retainReads(java.util.Set.of(key(2))).equals(List.of(key(1))),"only queued offscreen request cancelled");
+            require(io.read(key(1)),"cancelled key can be requested again");
+        } finally {
+            gate.release.countDown();
+            io.awaitIdle();
+        }
+        List<SharedTileIo.Read> results=new ArrayList<>();
+        io.drain(results::add);
+        require(results.size()==3,"in-flight and wanted requests survive");
     }
 
     private static void sessionReset(Path temp) throws Exception {

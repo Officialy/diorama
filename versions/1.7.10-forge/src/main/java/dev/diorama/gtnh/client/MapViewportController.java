@@ -139,6 +139,20 @@ final class MapViewportController {
         return List.copyOf(visible);
     }
 
+    List<TileKey> wanted(int layer,int lod,int limit) {
+        if(limit<=0)return List.of();
+        List<Tile> candidates=new ArrayList<>(tiles(layer,lod));
+        candidates.sort(java.util.Comparator.comparingDouble(tile ->
+            Math.hypot(tile.key().minU()+tile.key().units()*.5-centerU,
+                tile.key().minV()+tile.key().units()*.5-centerV)));
+        List<TileKey> result=new ArrayList<>();
+        for(Tile tile:candidates) {
+            if(result.size()>=limit)break;
+            result.add(tile.key());
+        }
+        return result;
+    }
+
     private static long firstTile(double at, double units) {
         return (long) Math.max(Integer.MIN_VALUE, Math.floor(at / units) - 1);
     }

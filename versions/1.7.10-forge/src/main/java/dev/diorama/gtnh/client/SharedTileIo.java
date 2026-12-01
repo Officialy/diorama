@@ -21,7 +21,7 @@ import dev.diorama.gtnh.capture.PreviewOverview;
 final class SharedTileIo {
 
     private static final Logger LOG = Logger.getLogger("Diorama");
-    static final int READ_LIMIT = 8;
+    static final int READ_LIMIT = 24;
     static final int WRITE_LIMIT = 8;
     private static final int PIXELS = Projection.TILE_PIXELS * Projection.TILE_PIXELS;
 
@@ -66,6 +66,20 @@ final class SharedTileIo {
         this.pending.addLast(new Request(target, this.generation, key, null));
         this.notifyAll();
         return true;
+    }
+
+    synchronized java.util.List<TileKey> retainReads(Set<TileKey> wanted) {
+        java.util.List<TileKey> cancelled = new java.util.ArrayList<>();
+        var entries = pending.iterator();
+        while (entries.hasNext()) {
+            Request request = entries.next();
+            if (request.pixels == null && request.generation == generation && !wanted.contains(request.key)) {
+                entries.remove();
+                reads.remove(request.key);
+                cancelled.add(request.key);
+            }
+        }
+        return cancelled;
     }
 
     /** Main thread only, after accepting the raster. False means the caller has not handed off its write. */

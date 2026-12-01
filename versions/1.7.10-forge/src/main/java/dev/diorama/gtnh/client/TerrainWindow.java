@@ -280,7 +280,8 @@ final class TerrainWindow {
     void chunkFilled(int cx, int cz, boolean full) {
         long now = System.nanoTime();
         long delay = full ? TerrainPreviewRefresh.LOAD : TerrainPreviewRefresh.CHANGE;
-        refresh.request(refresh.slot(cx, cz), now, delay);
+        // First packet coverage need not wait 750ms for existing-neighbour lighting to settle.
+        refresh.request(refresh.slot(cx, cz), now, full && !hasSnapshot(cx, cz) ? 0 : delay);
         // Whole/partial packet writes may also replace light; full packets replace the biome
         // columns used by already recorded neighbours to blend their one-block tint halo.
         requestNeighbours(cx, cz, now, delay);

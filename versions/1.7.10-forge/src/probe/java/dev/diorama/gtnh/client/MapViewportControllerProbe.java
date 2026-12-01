@@ -18,6 +18,7 @@ public final class MapViewportControllerProbe {
     public static void main(String[] args) throws Exception {
         digest = MessageDigest.getInstance("SHA-256");
         checkCamera();
+        checkWideViewport();
         checkSight();
         require(MapViewportController.tightenRules(0,"§f§a§i§r§x§a§e§r§o")==1,"fair play restricts radar/caves");
         require(MapViewportController.tightenRules(1,"§n§o§m§i§n§i§m§a§p")==3,"no minimap adds restriction");
@@ -36,6 +37,17 @@ public final class MapViewportControllerProbe {
         System.out.println(
             "PASS map viewport: " + assertions
                 + " assertions; pan, anchored zoom, recenter, LOD policy, tile clipping and minimap parity");
+    }
+
+    private static void checkWideViewport() {
+        MapViewportController view=new MapViewportController(0,0,.25,.25,16);
+        view.resize(0,0,640,360);
+        List<TileKey> all=view.wanted(TileKey.SURFACE,1,128);
+        require(all.size()>16,"wide overview is not restricted to sixteen tiles");
+        require(all.size()==view.tiles(1).size(),"every visible overview fits the expanded budget");
+        require(view.wanted(TileKey.SURFACE,1,8).size()==8,"capacity remains bounded");
+        view.panBy(1,1);
+        require(view.wanted(TileKey.SURFACE,1,128).size()==view.tiles(1).size(),"small pan does not gate visible tiles");
     }
 
     private static void checkExport() {

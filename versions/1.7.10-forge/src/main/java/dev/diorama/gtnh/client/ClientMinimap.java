@@ -52,8 +52,7 @@ public final class ClientMinimap {
 
     private static final Logger LOG = LogManager.getLogger("Diorama");
     private static final int HD_TILES = 4;
-    private static final int MAP_TILES = 24;
-    private static final int OVERVIEW_TILES = 16;
+    private static final int OVERVIEW_TILES = 128;
     private static final int PATCH_FALLBACK = 160;
     private static final int PATCH_SIDE = Projection.TILE_PIXELS / TileImage.BLOCK;
     private static @Nullable ClientMinimap installed;
@@ -64,6 +63,7 @@ public final class ClientMinimap {
     private final Map<TileKey, CachedTile> highRes = new LinkedHashMap<>(HD_TILES + 1, 0.75f, true);
     private final Map<TileKey, int[]> history = new LinkedHashMap<>(193, 0.75f, true);
     private final Set<TileKey> visibleKeys = new HashSet<>();
+    private final Set<TileKey> visibleParents = new HashSet<>();
     private long viewSequence;
     private final Map<TileKey, CachedTile> overviews = new LinkedHashMap<>(OVERVIEW_TILES + 1, 0.75f, true);
     private final MinimapOptions options;
@@ -349,6 +349,8 @@ public final class ClientMinimap {
             + "; GPU refinement: " + LegacyGpuVolume.stats()
             + "; GPU tiles pending canonical persistence: "
             + hud.tiles.values().stream().filter(t -> hud.persistent && t.gpuApproximate).count()
+            + "; visible detail requests: " + hud.visibleKeys.size()
+            + "; visible overview requests: " + hud.visibleParents.size()
             + "; retained history: "
             + hud.history.size()
             + "; active bakes: "
@@ -416,45 +418,68 @@ public final class ClientMinimap {
             if(layer!=TileKey.SURFACE)window.observeCaves(mc);
             if (!current(mc)) return;
             io.drain(this::restore);
-            flushWrites();
             List<TileKey> visible = map == null ? view(player.posX, player.boundingBox.minY, player.posZ, layer).tiles()
                 .stream()
                 .map(MinimapViewport.Tile::key)
                 .collect(java.util.stream.Collectors.toList()) : mapWanted(map.viewport(), layer);
             List<TileKey> wanted = new ArrayList<>();
+            visibleParents.clear();
             for (TileKey key : visible) {
                 if (key.lod() == 0) wanted.add(key);
-                else for (int i = 0; i < 4; i++) wanted.add(PreviewOverview.childKey(key, i));
+                else {
+                    visibleParents.add(key);
+                    for (int i = 0; i < 4; i++) wanted.add(PreviewOverview.childKey(key, i));
+                }
             }
+            // Do not pin more detail tiles than the cache can hold. Prefer data already available
+            // to speculative disk placeholders at overview zoom.
+            if (!visibleParents.isEmpty()) wanted.sort(Comparator.comparingInt(key ->
+                tiles.containsKey(key) && tiles.get(key).pixels != null || history.containsKey(key) ? 0
+                    : window.hasReady(key) ? 1 : 2));
+            wanted = new ArrayList<>(wanted.subList(0, Math.min(wanted.size(), options.resident - 8)));
             visibleKeys.clear();
             visibleKeys.addAll(wanted);
+            Set<TileKey> requested = new HashSet<>(visibleKeys);
+            requested.addAll(visibleParents);
+            for (TileKey cancelled : io.retainReads(requested)) {
+                CachedTile tile = tileFor(cancelled);
+                if (tile != null) tile.readRequested = false;
+            }
             while (tiles.size() > options.resident && evict(tiles, true)) { }
             while (history.size() > options.history) history.remove(history.keySet().iterator().next());
+            // Parents cover four times the area. Queue them before detail reads, not after.
+            for (TileKey key : visible) {
+                if (key.lod() != 1 || !persistent || key.isCave()) continue;
+                CachedTile parent = overviews.get(key);
+                if (parent == null) {
+                    if (overviews.size() >= OVERVIEW_TILES && !evict(overviews, false)) continue;
+                    parent = new CachedTile();
+                    parent.children = new int[4][];
+                    overviews.put(key, parent);
+                }
+                if (!parent.readRequested) parent.readRequested = io.read(key);
+            }
             List<TileKey> live = new ArrayList<>();
             for (TileKey key : wanted) {
                 boolean local = window.hasReady(key);
                 if (local) live.add(key);
                 boolean onDisk = persistent && !key.isCave();
-                if (onDisk || local || history.containsKey(key) || tiles.containsKey(key)) {
+                CachedTile parent = visibleParents.isEmpty() ? null : overviews.get(key.parent());
+                // A ready overview suffices at this zoom; don't fill the detail cache with
+                // remote disk-only children. Legacy maps without an overview still restore detail.
+                boolean covered = parent != null && parent.pixels != null;
+                if (local || history.containsKey(key) || tiles.containsKey(key) || onDisk && !covered) {
                     CachedTile tile = detail(key);
                     if (tile != null) tile.lastViewed = ++viewSequence;
-                    if (onDisk && tile != null && !tile.readRequested) tile.readRequested = io.read(key);
+                    if (onDisk && tile != null && !tile.readRequested && tile.pixels == null && !covered)
+                        tile.readRequested = io.read(key);
+                    // A local partial tile can still need its older disk coverage.
+                    if (onDisk && tile != null && !tile.readRequested && local && !covered)
+                        tile.readRequested = io.read(key);
                 }
             }
-            if (map != null && map.viewport().preferredLod() == 1) {
-                for (TileKey key : visible) {
-                    if (!persistent || key.isCave()) continue;
-                    CachedTile parent = overviews.get(key);
-                    if (parent == null) {
-                        if (overviews.size() >= OVERVIEW_TILES && !evict(overviews, false)) continue;
-                        parent = new CachedTile();
-                        parent.children = new int[4][];
-                        overviews.put(key, parent);
-                    }
-                    if (!parent.readRequested) parent.readRequested = io.read(key);
-                }
-                buildOverview(visible);
-            }
+            if (!visibleParents.isEmpty()) buildOverview(visible);
+            flushWrites();
             if (retryTicks > 0 || TerrainPreviewJob.availableDetailSlots() == 0 || window.ready() == 0) return;
             // Visible tiles first, then pre-bake the rest of the received render-distance footprint.
             List<TileKey> background = window.candidates(layer);
@@ -472,21 +497,25 @@ public final class ClientMinimap {
             if (candidates.size() > options.resident - 8) candidates = candidates.subList(0, options.resident - 8);
             if (map != null && map.viewport().pixelsPerUnit() >= 6 && options.highResolution
                 && !(layer!=TileKey.SURFACE&&TerrainPreview.caveFogEnabled())
-                && TerrainPreviewJob.availableDetailSlots() >= 2) scheduleHighResolution(live, map.viewport());
+                && TerrainPreviewJob.availableDetailSlots() >= 2 && chooseMissing(live) == null
+                && chooseCoarse(live) == null) scheduleHighResolution(live, map.viewport());
             int freeSlots = TerrainPreviewJob.availableDetailSlots();
             for (int slots = freeSlots; slots > 0; slots--) {
                 // Reserve the first available slot for visible coverage, then give visible
                 // refinements a turn before filling the remaining background slots.
                 boolean refinementTurn = options.progressive && ((bakeSequence & 3) == 3 || slots == freeSlots - 1);
-                TileKey selected = refinementTurn ? chooseRefinement(live) : null;
-                if (selected == null && refinementTurn) selected = chooseRefinement(candidates);
-                boolean forceRefine = selected != null;
+                TileKey selected = chooseMissing(live);
+                boolean forceRefine = false;
+                if (selected == null && refinementTurn) {
+                    selected = chooseRefinement(live);
+                    if (selected == null) selected = chooseRefinement(candidates);
+                    forceRefine = selected != null;
+                }
                 if (selected == null && options.progressive && slots == freeSlots) selected = chooseCoarse(live);
                 if (selected == null && slots == freeSlots) selected = choose(live, window);
                 if (selected == null && options.progressive) selected = chooseCoarse(candidates);
                 if (selected == null) selected = choose(candidates, window);
-                boolean reserveCoverage = options.progressive && (window.pendingCount() > 0
-                    || chooseCoarse(candidates) != null);
+                boolean reserveCoverage = options.progressive && chooseCoarse(candidates) != null;
                 if (reserveCoverage && TerrainPreviewJob.workerLimit() > 1
                     && activeRefinements() >= TerrainPreviewJob.workerLimit() - 1) {
                     selected = chooseCoarse(candidates);
@@ -510,7 +539,9 @@ public final class ClientMinimap {
                     && !entry.dirty.isEmpty()
                     && entry.dirty.cardinality() <= PATCH_FALLBACK ? (BitSet) entry.dirty.clone() : null;
                 boolean canonical = TerrainPreviewFrame.requiresCanonical(persistent,selected.isCave(),entry.gpuApproximate);
-                TerrainPreviewJob job = coarse ? TerrainPreviewJob.startCoarse(work, history, options.stride, () -> LegacyGpuBaker.preview(work))
+                int previewStride = coarse && entry.pixels == null && chooseMissing(live) != null
+                    && Boolean.parseBoolean(System.getProperty("diorama.fastFirstCoverage", "true")) ? 8 : options.stride;
+                TerrainPreviewJob job = coarse ? TerrainPreviewJob.startCoarse(work, history, previewStride, () -> LegacyGpuBaker.preview(work))
                     : options.progressive ? (canonical ? TerrainPreviewJob.startRefined(work,history,patches)
                         : TerrainPreviewJob.startRefined(work, history, patches, () -> LegacyGpuVolume.refine(work)))
                         : patches == null ? TerrainPreviewJob.startDetail(work, history)
@@ -582,6 +613,15 @@ public final class ClientMinimap {
     private static boolean needsCoarse(CachedTile entry) {
         return entry.coarseRevision != entry.revision && (entry.lastAttempt == 0 || entry.coverageChanged)
             && (!entry.coarseShown || System.nanoTime() - entry.lastCoarseNanos >= 250_000_000L);
+    }
+
+    private @Nullable TileKey chooseMissing(List<TileKey> wanted) {
+        for (TileKey key : wanted) {
+            CachedTile entry = tiles.get(key);
+            if (entry == null && !history.containsKey(key) || entry != null && entry.job == null
+                && entry.pixels == null && entry.lastAttempt == 0) return key;
+        }
+        return null;
     }
 
     private @Nullable TileKey chooseCoarse(List<TileKey> wanted) {
@@ -767,13 +807,14 @@ public final class ClientMinimap {
         CachedTile oldest = null;
         for (var entry : cache.entrySet()) {
             CachedTile candidate = entry.getValue();
+            if (cache == overviews && visibleParents.contains(entry.getKey())) continue;
             if (detail && (candidate.job != null || candidate.savePending || visibleKeys.contains(entry.getKey())))
                 continue;
             if (oldest == null || candidate.lastViewed < oldest.lastViewed) {
                 victim = entry.getKey();
                 oldest = candidate;
             }
-            if (!detail) break;
+            if (!detail && cache != overviews) break;
         }
         if (oldest == null || victim == null) return false;
         cache.remove(victim);
@@ -827,6 +868,8 @@ public final class ClientMinimap {
 
     private void buildOverview(List<TileKey> visible) {
         int edge = Projection.TILE_PIXELS, half = edge / 2;
+        int built = 0;
+        long started = System.nanoTime();
         for (TileKey key : visible) {
             CachedTile parent = overviews.get(key);
             int[][] children = new int[4][];
@@ -849,7 +892,7 @@ public final class ClientMinimap {
             if (!changed) continue;
             int[] pixels = PreviewOverview.build(key, children);
             if (parent == null) {
-                if (overviews.size() >= OVERVIEW_TILES) evict(overviews, false);
+                if (overviews.size() >= OVERVIEW_TILES && !evict(overviews, false)) continue;
                 parent = new CachedTile();
                 overviews.put(key, parent);
             } else if (parent.pixels != null) for (int i = 0; i < 4; i++) if ((retainChildren & (1 << i)) != 0 && parent.children[i] != null) {
@@ -866,10 +909,12 @@ public final class ClientMinimap {
                     for (int y = 0; y < half; y++) System.arraycopy(remembered, start + y * edge, pixels, start + y * edge, half);
                 }
             }
+            if (parent.pixels != null && parent.provisionalChildren == 0)
+                pixels = PreviewTileStore.retain(parent.pixels, pixels);
             parent.children = children;
             parent.provisionalChildren = provisionalChildren;
             parent.pixels = pixels;
-            return; // Bound overview composition to one tile per tick, only while zoomed out.
+            if (++built >= 4 || System.nanoTime() - started >= 3_000_000L) return;
         }
     }
 
@@ -889,6 +934,7 @@ public final class ClientMinimap {
         tiles.clear();
         history.clear();
         visibleKeys.clear();
+        visibleParents.clear();
         viewSequence = 0;
         overviews.clear();
         textureGeneration++;
@@ -974,16 +1020,7 @@ public final class ClientMinimap {
 
     private static List<TileKey> mapWanted(MapViewportController view, int layer) {
         int lod = view.preferredLod();
-        return view.tiles(layer, lod)
-            .stream()
-            .map(MapViewportController.Tile::key)
-            .sorted(
-                Comparator.comparingDouble(
-                    key -> Math.hypot(
-                        key.minU() + key.units() * .5 - view.centerU(),
-                        key.minV() + key.units() * .5 - view.centerV())))
-            .limit(lod == 0 ? MAP_TILES : OVERVIEW_TILES)
-            .collect(java.util.stream.Collectors.toList());
+        return view.wanted(layer, lod, lod == 0 ? options().resident - 8 : OVERVIEW_TILES);
     }
 
     static String exportStatus() {
@@ -1115,23 +1152,24 @@ public final class ClientMinimap {
             drawing = state;
             int preferred = view.preferredLod();
             // Keep the previous resolution visible until its replacement has actually uploaded.
-            List<TileKey> uploadKeys = new ArrayList<>(mapWanted(view, drawnLayer));
-            for (TileKey key : tiles.keySet()) {
-                if (key.layer() == drawnLayer && view.clip(key) != null && !uploadKeys.contains(key))
-                    uploadKeys.add(key);
-            }
-            uploadKeys.sort(Comparator.comparingInt(key -> {
-                CachedTile tile = tileFor(key);
-                return tile != null && tile.id <= 0 ? 0 : 1;
-            }));
+            LinkedHashSet<TileKey> uploadSet = new LinkedHashSet<>(mapWanted(view, drawnLayer));
+            for (TileKey key : overviews.keySet()) if (key.layer() == drawnLayer && view.clip(key) != null) uploadSet.add(key);
+            for (TileKey key : tiles.keySet()) if (key.layer() == drawnLayer && view.clip(key) != null) uploadSet.add(key);
+            List<TileKey> uploadKeys = new ArrayList<>(uploadSet);
+            uploadKeys.removeIf(key -> { CachedTile tile = tileFor(key); return tile == null || tile.pixels == null; });
+            uploadKeys.sort(Comparator.<TileKey>comparingInt(key -> tileFor(key).id <= 0 ? 0 : 1)
+                .thenComparingInt(key -> key.lod() == preferred ? 0 : 1)
+                .thenComparingDouble(key -> Math.hypot(key.minU() + key.units()*.5 - view.centerU(),key.minV()+key.units()*.5-view.centerV())));
             int uploads = 0;
             long uploadStart = System.nanoTime();
             for (TileKey key : uploadKeys) {
                 CachedTile tile = tileFor(key);
                 if (tile != null && tile.pixels != null
                     && (tile.pixels != tile.uploaded || tile.anaglyph != mc.gameSettings.anaglyph)) {
+                    boolean first = tile.id <= 0;
                     if (!uploadPatch(mc, key, tile, state, true)) upload(mc, key, tile, state, true);
-                    if (++uploads >= options.uploads || System.nanoTime() - uploadStart >= 3_000_000L) break;
+                    if (++uploads >= (first ? Math.min(12, options.uploads * 3) : options.uploads)
+                        || System.nanoTime() - uploadStart >= (first ? 5_000_000L : 3_000_000L)) break;
                 }
             }
             List<TileKey> keys = new ArrayList<>(overviews.keySet());
