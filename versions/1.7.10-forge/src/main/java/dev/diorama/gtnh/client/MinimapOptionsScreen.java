@@ -22,7 +22,7 @@ final class MinimapOptionsScreen extends GuiScreen {
     public void initGui() {
         int buttonWidth = Math.min(200, Math.max(1, width - 12));
         int x = (width - buttonWidth) / 2;
-        int[] ids = advanced ? new int[] { 8,9,10,11,12,14,15,13,7 } : new int[] { 0,1,2,3,4,5,6,13,7 };
+        int[] ids = advanced ? new int[] { 8,9,10,11,12,14,15,13,7 } : new int[] { 0,1,2,3,4,5,6,14,15,13,7 };
         int columns = width >= 300 ? 2 : 1;
         int gap = 4;
         int rows = (ids.length + columns - 1) / columns;
@@ -117,7 +117,7 @@ final class MinimapOptionsScreen extends GuiScreen {
     @Override
     public void drawScreen(int x, int y, float delta) {
         drawDefaultBackground();
-        drawCenteredString(fontRendererObj, I18n.format(LABEL), width / 2, 5, -1);
+        drawCenteredString(fontRendererObj, advanced?"Diorama / Advanced display":"Diorama / Display and HUD", width / 2, 5, -1);
         if (saveFailed) {
             drawCenteredString(
                 fontRendererObj,

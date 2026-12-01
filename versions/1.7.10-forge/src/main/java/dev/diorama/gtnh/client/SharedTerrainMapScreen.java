@@ -17,14 +17,12 @@ import dev.diorama.gtnh.client.LegacyWaypointBook.Point;
 /** Fullscreen view of the same resident surface tiles used by the HUD. */
 final class SharedTerrainMapScreen extends GuiScreen {
 
-    private static final int BUTTON_X = 6;
-    private static final int BUTTON_Y = 6;
-    private static final int BUTTON_WIDTH = 114;
-    private static final int BUTTON_HEIGHT = 20;
-    private static final int OPTIONS_X = BUTTON_X + BUTTON_WIDTH + 4;
-    private static final int WAYPOINT_X = OPTIONS_X + BUTTON_WIDTH + 4;
-    private static final int WAYPOINT_WIDTH = 72;
-    private static final int LAYER_Y = BUTTON_Y + BUTTON_HEIGHT + 4;
+    private static final int MARGIN=6,GAP=4,BUTTON_HEIGHT=20;
+    private final java.util.List<int[]> hitBoxes=new java.util.ArrayList<>();
+    private int toolbarBottom,panelBottom,panelWidth,panel,searchY;
+    private String gotoText="",gotoStatus="";
+    private @Nullable GuiTextField coordinateSearch;
+    private @Nullable GuiButton rendererButton,layerButton;
     private final WorldClient world;
     private final long storageGeneration=ClientPreviewStorage.generation();
     private final @Nullable ClientMapDimension dimension;
@@ -55,49 +53,93 @@ final class SharedTerrainMapScreen extends GuiScreen {
 
     @Override
     public void initGui() {
-        view.resize(0, 0, width, height);
-        buttonList.add(
-            new GuiButton(0, BUTTON_X, BUTTON_Y, BUTTON_WIDTH, BUTTON_HEIGHT, I18n.format("diorama.map.recenter")));
-        buttonList.add(
-            new GuiButton(1, OPTIONS_X, BUTTON_Y, BUTTON_WIDTH, BUTTON_HEIGHT, I18n.format("diorama.minimap.options")));
-        if (dimension != null) {
-            buttonList.add(
-                new GuiButton(2, WAYPOINT_X, BUTTON_Y, WAYPOINT_WIDTH, BUTTON_HEIGHT, WaypointEditScreen.text("list")));
+        view.resize(0,0,width,height);
+        layout();
+        dragging=false;
+        if(!initialized){recenter();initialized=true;}
+    }
+
+    private GuiButton add(int id,int x,int y,int w,String label){
+        GuiButton button=new GuiButton(id,x,y,w,BUTTON_HEIGHT,
+            fontRendererObj.trimStringToWidth(label,Math.max(0,w-8)));
+        buttonList.add(button);
+        hitBoxes.add(new int[]{x,y,x+w,y+BUTTON_HEIGHT});
+        return button;
+    }
+
+    private String rendererLabel(){
+        MinimapOptions options=ClientMinimap.options();
+        return options.svg?(options.nativeVector?"Native vector":"Vector paths"):"Raster";
+    }
+
+    private void layout(){
+        buttonList.clear();hitBoxes.clear();
+        followHeight=null;depletionButton=null;neiButton=null;nearestButton=null;
+        depositSearch=null;coordinateSearch=null;rendererButton=null;layerButton=null;
+        if(panel==1&&!ClientProxy.radarAllowed())panel=0;
+        int cols=Math.max(2,Math.min(8,(width-2*MARGIN+GAP)/86));
+        int cell=Math.max(1,Math.min(116,(width-2*MARGIN-(cols-1)*GAP)/cols));
+        int[] ids={0,16,2,3,11,13,1,6};
+        String[] labels={"Center player","Go to XYZ","Waypoints",nextLayerLabel(),rendererLabel(),"Rendering","Settings","Export"};
+        int n=0;
+        for(int k=0;k<ids.length;k++){
+            int id=ids[k];
+            if(id==2&&dimension==null||id==3&&(dimension==null||!dimension.surfaceTerrain()||!ClientProxy.caveAllowed()))continue;
+            GuiButton b=add(id,MARGIN+(n%cols)*(cell+GAP),MARGIN+(n/cols)*(BUTTON_HEIGHT+GAP),cell,labels[k]);
+            if(id==11)rendererButton=b;
+            if(id==3)layerButton=b;
+            n++;
         }
-        if (dimension != null && dimension.surfaceTerrain() && ClientProxy.caveAllowed()) {
-            buttonList.add(new GuiButton(3, BUTTON_X, LAYER_Y, BUTTON_WIDTH, BUTTON_HEIGHT, nextLayerLabel()));
-        }
-        followHeight = null;
-        if (dimension != null) {
-            followHeight = new GuiButton(
-                4,
-                OPTIONS_X,
-                LAYER_Y,
-                BUTTON_WIDTH,
-                BUTTON_HEIGHT,
-                I18n.format("diorama.map.follow_height"));
-            buttonList.add(followHeight);
+        boolean deposits=dimension!=null&&ClientProxy.radarAllowed()&&LegacyProspectingOverlay.installed();
+        if(deposits){add(5,MARGIN+(n%cols)*(cell+GAP),MARGIN+(n/cols)*(BUTTON_HEIGHT+GAP),cell,"Deposits");n++;}
+        if(ClientMinimap.layer(mc)!=TileKey.SURFACE){
+            followHeight=add(4,MARGIN+(n%cols)*(cell+GAP),MARGIN+(n/cols)*(BUTTON_HEIGHT+GAP),cell,"Follow height");n++;
             updateHeightControl();
         }
-        if (dimension != null && ClientProxy.radarAllowed() && LegacyProspectingOverlay.installed())
-            buttonList.add(new GuiButton(5, WAYPOINT_X, LAYER_Y, WAYPOINT_WIDTH, BUTTON_HEIGHT, depositLabel()));
-        buttonList.add(new GuiButton(6, BUTTON_X, LAYER_Y + 24, BUTTON_WIDTH, BUTTON_HEIGHT, "Export PNG"));
-        buttonList.add(new GuiButton(10,OPTIONS_X,LAYER_Y+24,184,BUTTON_HEIGHT,exportLabel()));
-        depositSearch=null;
-        if(dimension!=null&&ClientProxy.radarAllowed()&&LegacyProspectingOverlay.installed()){
-            depositSearch=new GuiTextField(fontRendererObj,6,LAYER_Y+48,Math.max(60,Math.min(148,width-12)),20);
+        toolbarBottom=MARGIN+((n+cols-1)/cols)*(BUTTON_HEIGHT+GAP);
+        panelWidth=Math.min(318,Math.max(1,width-2*MARGIN));
+        panelBottom=toolbarBottom;
+        int x=MARGIN,y=toolbarBottom+GAP,half=Math.max(1,(panelWidth-GAP)/2);
+        if(panel==1&&deposits){
+            add(12,x,y,half,depositLabel());
+            depletionButton=add(7,x+half+GAP,y,half,hideDepleted?"Active only":"All deposits");
+            y+=24;searchY=y;
+            depositSearch=new GuiTextField(fontRendererObj,x,y,panelWidth,20);
             depositSearch.setMaxStringLength(80);depositSearch.setText(depositQuery);
-            depletionButton=new GuiButton(7,6,LAYER_Y+72,100,20,hideDepleted?"Active only":"All deposits");
-            neiButton=new GuiButton(8,110,LAYER_Y+72,92,20,useNei?"NEI: On":"NEI: Off");
-            nearestButton=new GuiButton(9,206,LAYER_Y+72,100,20,"Find nearest");
-            buttonList.add(depletionButton);buttonList.add(neiButton);buttonList.add(nearestButton);
+            y+=24;
+            neiButton=add(8,x,y,half,useNei?"NEI: On":"NEI: Off");
+            nearestButton=add(9,x+half+GAP,y,half,"Find nearest");
+            panelBottom=y+24;
             updateDepositControls();
+        }else if(panel==2){
+            add(10,x,y,panelWidth,exportLabel());y+=24;
+            add(14,x,y,panelWidth,"Save visible map as PNG");panelBottom=y+24;
+        }else if(panel==3){
+            searchY=y;
+            coordinateSearch=new GuiTextField(fontRendererObj,x,y,panelWidth,20);
+            coordinateSearch.setMaxStringLength(80);coordinateSearch.setText(gotoText);y+=24;
+            add(17,x,y,panelWidth,"Center on coordinates");panelBottom=y+38;
         }
-        dragging = false;
-        if (!initialized) {
-            recenter();
-            initialized = true;
-        }
+        add(18,width-28,Math.max(toolbarBottom,height-76),22,"+");
+        add(19,width-28,Math.max(toolbarBottom+24,height-52),22,"-");
+    }
+
+    private boolean overControls(int x,int y){
+        for(int[] b:hitBoxes)if(x>=b[0]&&y>=b[1]&&x<b[2]&&y<b[3])return true;
+        return panel!=0&&x>=MARGIN&&x<MARGIN+panelWidth&&y>=toolbarBottom&&y<panelBottom
+            ||y>=height-30;
+    }
+
+    private void goTo(){
+        try{
+            String[] xyz=gotoText.trim().split("[,\\s]+");
+            if(xyz.length!=3)throw new IllegalArgumentException();
+            double x=Double.parseDouble(xyz[0]),y=Double.parseDouble(xyz[1]),z=Double.parseDouble(xyz[2]);
+            if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(z)
+                ||Math.abs(x)>30_000_000||Math.abs(z)>30_000_000||y<0||y>256)throw new IllegalArgumentException();
+            view.recenter(Projection.u(x,z),Projection.v(x,y,z));
+            gotoStatus="Centered on X "+xyz[0]+" Y "+xyz[1]+" Z "+xyz[2];
+        }catch(IllegalArgumentException invalid){gotoStatus="Enter X Y Z (Y: 0-256)";}
     }
 
     int mapWidth() { return width; }
@@ -106,7 +148,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     private String exportLabel(){return (exportMode>=2?"4K":"2K")+(exportMode%2==0?" / Transparent":" / Pins + background");}
 
     private void updateDepositControls(){
-        boolean show=prospectMode!=0 && ClientProxy.radarAllowed();
+        boolean show=panel==1 && ClientProxy.radarAllowed();
         if(depositSearch!=null){depositSearch.setVisible(show);if(!show)depositSearch.setFocused(false);}
         if(depletionButton!=null)depletionButton.visible=show;
         if(neiButton!=null)neiButton.visible=show;
@@ -149,11 +191,19 @@ final class SharedTerrainMapScreen extends GuiScreen {
     @Override
     protected void actionPerformed(GuiButton button) {
         if (!belongsTo(mc.theWorld)) return;
-        if (!ClientProxy.radarAllowed() && (button.id == 5 || button.id == 7 || button.id == 8 || button.id == 9)) return;
+        if (!ClientProxy.radarAllowed() && (button.id == 5 || button.id == 7 || button.id == 8 || button.id == 9 || button.id==12)) return;
         if (button.id == 0) recenter();
-        if (button.id == 6) ClientMinimap.exportMap(mc,this,exportMode>=2?4096:2048,exportMode%2!=0);
+        if(button.id==6||button.id==5||button.id==16){
+            int target=button.id==5?1:button.id==6?2:3;
+            panel=panel==target?0:target;layout();return;
+        }
+        if(button.id==14)ClientMinimap.exportMap(mc,this,exportMode>=2?4096:2048,exportMode%2!=0);
+        if(button.id==13){mc.displayGuiScreen(new RenderSettingsScreen(this,this));return;}
+        if(button.id==11){ClientMinimap.options().cycleMapRenderer();ClientMinimap.saveOptions();button.displayString=rendererLabel();}
+        if(button.id==17)goTo();
+        if(button.id==18||button.id==19)view.zoomAt(width/2.0,height/2.0,button.id==18?1:-1);
         if(button.id==10){exportMode=(exportMode+1)%4;button.displayString=exportLabel();}
-        if (button.id == 5) {
+        if (button.id == 12) {
             prospectMode = (prospectMode + 1) & 3;
             prospecting.clear();
             button.displayString = depositLabel();
@@ -170,8 +220,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
         if (button.id == 1) mc.displayGuiScreen(new MinimapOptionsScreen(this));
         if (button.id == 3) {
             ClientMinimap.toggleLayer(mc);
-            button.displayString = nextLayerLabel();
-            updateHeightControl();
+            layout();
         }
         if (button.id == 4) {
             ClientMinimap.followCaveHeight(mc);
@@ -185,7 +234,11 @@ final class SharedTerrainMapScreen extends GuiScreen {
 
     @Override
     protected void keyTyped(char character, int keyCode) {
-        if(depositSearch!=null&&prospectMode!=0&&depositSearch.isFocused()&&keyCode!=Keyboard.KEY_ESCAPE){
+        if(coordinateSearch!=null&&coordinateSearch.isFocused()&&keyCode!=Keyboard.KEY_ESCAPE){
+            if(keyCode==Keyboard.KEY_RETURN||keyCode==Keyboard.KEY_NUMPADENTER){goTo();return;}
+            if(coordinateSearch.textboxKeyTyped(character,keyCode))gotoText=coordinateSearch.getText();return;
+        }
+        if(depositSearch!=null&&panel==1&&depositSearch.isFocused()&&keyCode!=Keyboard.KEY_ESCAPE){
             if(depositSearch.textboxKeyTyped(character,keyCode))depositQuery=depositSearch.getText();
             return;
         }
@@ -196,6 +249,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
         if(keyCode==Keyboard.KEY_V&&!Keyboard.isRepeatEvent()) {
             ClientMinimap.options().cycleMapRenderer();
             ClientMinimap.saveOptions();
+            if(rendererButton!=null)rendererButton.displayString=rendererLabel();
             return;
         }
         super.keyTyped(character, keyCode);
@@ -217,34 +271,17 @@ final class SharedTerrainMapScreen extends GuiScreen {
             }
             double x = (double) Mouse.getEventX() * width / mc.displayWidth;
             double y = height - (double) Mouse.getEventY() * height / mc.displayHeight - 1;
-            view.zoomAt(x, y, wheel > 0 ? 1 : -1);
+            if(!overControls((int)x,(int)y))view.zoomAt(x, y, wheel > 0 ? 1 : -1);
         }
     }
 
     @Override
     protected void mouseClicked(int x, int y, int button) {
-        super.mouseClicked(x, y, button);
-        boolean controls = y >= BUTTON_Y && y < BUTTON_Y + BUTTON_HEIGHT
-            && ((x >= BUTTON_X && x < BUTTON_X + BUTTON_WIDTH) || (x >= OPTIONS_X && x < OPTIONS_X + BUTTON_WIDTH)
-                || (x >= WAYPOINT_X && x < WAYPOINT_X + WAYPOINT_WIDTH && dimension != null));
-        controls |= dimension != null && dimension.surfaceTerrain()
-            && x >= BUTTON_X
-            && x < BUTTON_X + BUTTON_WIDTH
-            && y >= LAYER_Y
-            && y < LAYER_Y + BUTTON_HEIGHT;
-        controls |= followHeight != null && followHeight.visible
-            && x >= OPTIONS_X
-            && x < OPTIONS_X + BUTTON_WIDTH
-            && y >= LAYER_Y
-            && y < LAYER_Y + BUTTON_HEIGHT;
-        controls |= dimension != null && LegacyProspectingOverlay.installed()
-            && x >= WAYPOINT_X && x < WAYPOINT_X + WAYPOINT_WIDTH && y >= LAYER_Y && y < LAYER_Y + BUTTON_HEIGHT;
-        controls |= x >= BUTTON_X && x < OPTIONS_X + 184
-            && y >= LAYER_Y + 24 && y < LAYER_Y + 24 + BUTTON_HEIGHT;
-        if(depositSearch!=null&&prospectMode!=0){
-            depositSearch.mouseClicked(x,y,button);
-            controls|=y>=LAYER_Y+48&&y<LAYER_Y+92&&x>=6&&x<306;
-        }
+        boolean controls=overControls(x,y);
+        if(depositSearch!=null)depositSearch.mouseClicked(x,y,button);
+        if(coordinateSearch!=null)coordinateSearch.mouseClicked(x,y,button);
+        super.mouseClicked(x,y,button);
+        if(mc.currentScreen!=this)return;
         if (button == 1 && !controls && ClientProxy.radarAllowed() && isShiftKeyDown() && prospectMode != 0 && hoveredDeposit != null) {
             double dx=view.screenX(hoveredDeposit.u())-x,dy=view.screenY(hoveredDeposit.v())-y;
             if(dx*dx+dy*dy>49)return;
@@ -291,33 +328,30 @@ final class SharedTerrainMapScreen extends GuiScreen {
         ClientMinimap.drawMap(mc, this);
         drawDeposits(mouseX, mouseY);
         drawWaypoints(mouseX, mouseY);
+        drawRect(0,0,width,toolbarBottom,0xC9111820);
+        if(panel!=0)drawRect(2,toolbarBottom,width<panelWidth+10?width:panelWidth+10,panelBottom,0xE51A232D);
+        drawRect(0,Math.max(0,height-30),width,height,0xE5141B23);
         if (belongsTo(mc.theWorld)) {
             String status = dimension == null ? I18n.format("diorama.map.unsupported_dimension")
                 : dimension.suffix()
                     .startsWith("dim-") ? I18n.format("diorama.map.dimension.custom", dimension.id())
                         : I18n.format("diorama.map.dimension." + dimension.suffix());
-            int bottom = height - fontRendererObj.FONT_HEIGHT - 6;
-            drawString(fontRendererObj, status, 6, bottom, 0xFFDDDDDD);
-            if(ClientMinimap.options().svg)drawString(fontRendererObj,
-                fontRendererObj.trimStringToWidth(ClientMinimap.vectorStatus()+" (V: next mode)",Math.max(0,width-12)),
-                6,bottom-60,0xFFDDDDDD);
-            String export = ClientMinimap.exportStatus();
-            if (!export.isEmpty()) drawString(fontRendererObj, fontRendererObj.trimStringToWidth(export,Math.max(0,width-12)),
-                6, bottom - 48, 0xFFDDDDDD);
-            int layer = ClientMinimap.layer(mc);
-            if (layer != TileKey.SURFACE) {
-                drawString(
-                    fontRendererObj,
-                    I18n.format(
-                        ClientMinimap.lockedCaveHeight(mc) ? "diorama.map.cave_locked" : "diorama.map.cave_layer",
-                        Math.min(256, layer)),
-                    6,
-                    bottom - 12,
-                    0xFFDDDDDD);
-            }
+            int bottom=height-12;
+            int layer=ClientMinimap.layer(mc);
+            String line=status+" | "+rendererLabel()+" | "+String.format(java.util.Locale.ROOT,"%.2f px/block",view.pixelsPerUnit());
+            if(layer!=TileKey.SURFACE)line+=" | Cave Y "+Math.min(256,layer);
+            if(mc.thePlayer!=null)line+=" | X "+(int)Math.floor(mc.thePlayer.posX)+" Z "+(int)Math.floor(mc.thePlayer.posZ);
+            drawString(fontRendererObj,fontRendererObj.trimStringToWidth(line,Math.max(0,width-12)),6,bottom,0xFFE6EAF0);
+            String detail=ClientMinimap.exportStatus();
+            if(detail.isEmpty())detail=ClientMinimap.options().svg?ClientMinimap.vectorStatus():
+                "Drag to pan | Wheel to zoom | V: renderer | Shift+wheel: cave height";
+            drawString(fontRendererObj,fontRendererObj.trimStringToWidth(detail,Math.max(0,width-12)),6,height-24,0xFFB9C7D5);
         }
+        if(!ClientProxy.radarAllowed()&&panel==1){panel=0;layout();}
         updateHeightControl();
-        if(depositSearch!=null&&prospectMode!=0){depositSearch.drawTextBox();if(depositQuery.isEmpty()&&!depositSearch.isFocused())drawString(fontRendererObj,"Search ore / fluid",10,LAYER_Y+54,0xFFAAAAAA);}
+        if(depositSearch!=null){depositSearch.drawTextBox();if(depositQuery.isEmpty()&&!depositSearch.isFocused())drawString(fontRendererObj,"Search ore / fluid",MARGIN+4,searchY+6,0xFFAAAAAA);}
+        if(coordinateSearch!=null){coordinateSearch.drawTextBox();if(gotoText.isEmpty()&&!coordinateSearch.isFocused())drawString(fontRendererObj,"X Y Z (e.g. 100 65 -200)",MARGIN+4,searchY+6,0xFFAAAAAA);
+            drawString(fontRendererObj,fontRendererObj.trimStringToWidth(gotoStatus,Math.max(0,panelWidth)),MARGIN,panelBottom-12,0xFFB9C7D5);}
         super.drawScreen(mouseX, mouseY, partialTicks);
     }
 
@@ -334,9 +368,9 @@ final class SharedTerrainMapScreen extends GuiScreen {
             drawRect(x-3,y-3,x+4,y+4,0xFF171717);
             drawRect(x-2,y-2,x+3,y+3,marker.color());
             double distance = (px-mouseX)*(px-mouseX)+(py-mouseY)*(py-mouseY);
-            if (distance < closest) { closest=distance; hoveredDeposit=marker; }
+            if (distance < closest&&!overControls(mouseX,mouseY)) { closest=distance; hoveredDeposit=marker; }
         }
-        drawString(fontRendererObj, prospecting.status(), 6, height - 42, 0xFFCCCCCC);
+        if(panel==1)drawString(fontRendererObj,fontRendererObj.trimStringToWidth(prospecting.status(),Math.max(0,width-12)),6,Math.min(height-42,panelBottom+2),0xFFCCCCCC);
         if (hoveredDeposit != null) {
             String text = new StringBuilder(hoveredDeposit.name).append(hoveredDeposit.depleted ? " (depleted)" : "")
                 .append(" | Shift+right-click: waypoint").toString();
@@ -373,8 +407,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
                 hovered = point;
             }
         }
-        if (hovered != null
-            && !(mouseY >= BUTTON_Y && mouseY < BUTTON_Y + BUTTON_HEIGHT && mouseX < WAYPOINT_X + WAYPOINT_WIDTH)) {
+        if (hovered != null && !overControls(mouseX,mouseY)) {
             String name = fontRendererObj.trimStringToWidth(hovered.label(), Math.max(0, width - 8));
             int x = Math.max(3, Math.min(mouseX + 9, width - fontRendererObj.getStringWidth(name) - 3));
             drawString(fontRendererObj, name, x, Math.max(2, mouseY - 11), 0xFF000000 | hovered.markerColor());
@@ -384,7 +417,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
     @Override
     public void updateScreen() {
         if (!belongsTo(mc.theWorld)) mc.displayGuiScreen(null);
-        else if(depositSearch!=null)depositSearch.updateCursorCounter();
+        else {if(depositSearch!=null)depositSearch.updateCursorCounter();if(coordinateSearch!=null)coordinateSearch.updateCursorCounter();}
     }
 
     @Override

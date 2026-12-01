@@ -92,7 +92,7 @@ final class RenderSettingsScreen extends GuiScreen {
     @Override public void updateScreen(){if(!map.belongsTo(mc.theWorld))mc.displayGuiScreen(null);}
     @Override public void drawScreen(int x,int y,float delta){
         drawDefaultBackground();
-        drawCenteredString(fontRendererObj,"Diorama rendering settings",width/2,4,-1);
+        drawCenteredString(fontRendererObj,page==0?"Diorama / Quality and GPU":"Diorama / Capture and cache",width/2,4,-1);
         if(saveFailed)drawCenteredString(fontRendererObj,"Could not save settings",width/2,height-10,0xFFFF7777);
         super.drawScreen(x,y,delta);
     }

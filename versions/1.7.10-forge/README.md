@@ -391,3 +391,7 @@ The transformed GLSMTextures methods do not implement FloatBuffer glTexSubImage2
 ### Consistent shading
 
 A new persistent rendering preference (default on, `-Ddiorama.consistentShading=true`) preserves confirmed CPU pixels over approximate GPU previews and refinement, uses approximate results only as gap coverage, and schedules canonical refinement even for session-only maps. When confirmed history already exists, dirty updates go directly to the CPU canonical path. This avoids replacing previously shaded terrain with flat GPU approximations; newly explored gaps may still be temporarily approximate. Turning off the preference restores the former performance-first behaviour. Native vector mode remains intentionally stylised and is not canonical lighting.
+
+### Fullscreen UI refresh
+
+Responsive toolbar: Center player, Go to XYZ, Waypoints, layer, renderer, Rendering (direct GPU settings), Settings, Export and Deposits. Export and deposit filters open compact panels instead of permanently obscuring terrain. Go to XYZ centers the projected viewport without teleporting or requesting chunks; X/Z are bounded to the world range and Y to 0–256. Zoom +/- and mouse wheel, bottom status bar and consistent input hit-testing. The rendering menu is directly accessible from the map. Existing keyboard and waypoint behavior remain available.
