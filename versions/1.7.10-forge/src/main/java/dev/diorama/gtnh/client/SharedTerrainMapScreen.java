@@ -22,7 +22,9 @@ final class SharedTerrainMapScreen extends GuiScreen {
     private int toolbarBottom,panelBottom,panelWidth,panel,searchY;
     private String gotoText="",gotoStatus="";
     private @Nullable GuiTextField coordinateSearch;
-    private @Nullable GuiButton rendererButton,layerButton;
+    private @Nullable GuiButton rendererButton;
+    private int layoutLayer;
+    private boolean layoutRadar,layoutCave;
     private final WorldClient world;
     private final long storageGeneration=ClientPreviewStorage.generation();
     private final @Nullable ClientMapDimension dimension;
@@ -75,7 +77,8 @@ final class SharedTerrainMapScreen extends GuiScreen {
     private void layout(){
         buttonList.clear();hitBoxes.clear();
         followHeight=null;depletionButton=null;neiButton=null;nearestButton=null;
-        depositSearch=null;coordinateSearch=null;rendererButton=null;layerButton=null;
+        depositSearch=null;coordinateSearch=null;rendererButton=null;
+        layoutLayer=ClientMinimap.layer(mc);layoutRadar=ClientProxy.radarAllowed();layoutCave=ClientProxy.caveAllowed();
         if(panel==1&&!ClientProxy.radarAllowed())panel=0;
         int cols=Math.max(2,Math.min(8,(width-2*MARGIN+GAP)/86));
         int cell=Math.max(1,Math.min(116,(width-2*MARGIN-(cols-1)*GAP)/cols));
@@ -87,7 +90,6 @@ final class SharedTerrainMapScreen extends GuiScreen {
             if(id==2&&dimension==null||id==3&&(dimension==null||!dimension.surfaceTerrain()||!ClientProxy.caveAllowed()))continue;
             GuiButton b=add(id,MARGIN+(n%cols)*(cell+GAP),MARGIN+(n/cols)*(BUTTON_HEIGHT+GAP),cell,labels[k]);
             if(id==11)rendererButton=b;
-            if(id==3)layerButton=b;
             n++;
         }
         boolean deposits=dimension!=null&&ClientProxy.radarAllowed()&&LegacyProspectingOverlay.installed();
@@ -125,7 +127,10 @@ final class SharedTerrainMapScreen extends GuiScreen {
     }
 
     private boolean overControls(int x,int y){
-        for(int[] b:hitBoxes)if(x>=b[0]&&y>=b[1]&&x<b[2]&&y<b[3])return true;
+        for(int i=0;i<hitBoxes.size();i++){
+            if(!(buttonList.get(i) instanceof GuiButton button)||!button.visible)continue;
+            int[] b=hitBoxes.get(i);if(x>=b[0]&&y>=b[1]&&x<b[2]&&y<b[3])return true;
+        }
         return panel!=0&&x>=MARGIN&&x<MARGIN+panelWidth&&y>=toolbarBottom&&y<panelBottom
             ||y>=height-30;
     }
@@ -328,6 +333,8 @@ final class SharedTerrainMapScreen extends GuiScreen {
         ClientMinimap.drawMap(mc, this);
         drawDeposits(mouseX, mouseY);
         drawWaypoints(mouseX, mouseY);
+        drawPlayer();
+        if(layoutLayer!=ClientMinimap.layer(mc)||layoutRadar!=ClientProxy.radarAllowed()||layoutCave!=ClientProxy.caveAllowed())layout();
         drawRect(0,0,width,toolbarBottom,0xC9111820);
         if(panel!=0)drawRect(2,toolbarBottom,width<panelWidth+10?width:panelWidth+10,panelBottom,0xE51A232D);
         drawRect(0,Math.max(0,height-30),width,height,0xE5141B23);
@@ -340,7 +347,7 @@ final class SharedTerrainMapScreen extends GuiScreen {
             int layer=ClientMinimap.layer(mc);
             String line=status+" | "+rendererLabel()+" | "+String.format(java.util.Locale.ROOT,"%.2f px/block",view.pixelsPerUnit());
             if(layer!=TileKey.SURFACE)line+=" | Cave Y "+Math.min(256,layer);
-            if(mc.thePlayer!=null)line+=" | X "+(int)Math.floor(mc.thePlayer.posX)+" Z "+(int)Math.floor(mc.thePlayer.posZ);
+            if(mc.thePlayer!=null)line+=" | X "+(int)Math.floor(mc.thePlayer.posX)+" Y "+(int)Math.floor(mc.thePlayer.boundingBox.minY)+" Z "+(int)Math.floor(mc.thePlayer.posZ);
             drawString(fontRendererObj,fontRendererObj.trimStringToWidth(line,Math.max(0,width-12)),6,bottom,0xFFE6EAF0);
             String detail=ClientMinimap.exportStatus();
             if(detail.isEmpty())detail=ClientMinimap.options().svg?ClientMinimap.vectorStatus():
@@ -352,7 +359,72 @@ final class SharedTerrainMapScreen extends GuiScreen {
         if(depositSearch!=null){depositSearch.drawTextBox();if(depositQuery.isEmpty()&&!depositSearch.isFocused())drawString(fontRendererObj,"Search ore / fluid",MARGIN+4,searchY+6,0xFFAAAAAA);}
         if(coordinateSearch!=null){coordinateSearch.drawTextBox();if(gotoText.isEmpty()&&!coordinateSearch.isFocused())drawString(fontRendererObj,"X Y Z (e.g. 100 65 -200)",MARGIN+4,searchY+6,0xFFAAAAAA);
             drawString(fontRendererObj,fontRendererObj.trimStringToWidth(gotoStatus,Math.max(0,panelWidth)),MARGIN,panelBottom-12,0xFFB9C7D5);}
-        super.drawScreen(mouseX, mouseY, partialTicks);
+        drawMapButtons(mouseX,mouseY);
+        drawCompassAndScale();
+    }
+
+    private void drawMapButtons(int mouseX,int mouseY){
+        for(int i=0;i<hitBoxes.size();i++){
+            if(!(buttonList.get(i) instanceof GuiButton b)||!b.visible)continue;
+            int[] bounds=hitBoxes.get(i);
+            int x=bounds[0],y=bounds[1],x1=bounds[2],y1=bounds[3];
+            boolean hover=mouseX>=x&&mouseX<x1&&mouseY>=y&&mouseY<y1;
+            boolean active=b.id==5&&(panel==1||prospectMode!=0)||b.id==6&&panel==2||b.id==16&&panel==3
+                ||b.id==11&&ClientMinimap.options().svg||b.id==3&&ClientMinimap.layer(mc)!=TileKey.SURFACE;
+            int border=!b.enabled?0xFF36414B:active?0xFF76B5B1:hover?0xFF8EA8BF:0xFF526476;
+            int fill=!b.enabled?0xDA242B32:active?0xEC294B51:hover?0xF0394C5D:0xE82B3743;
+            drawRect(x,y,x1,y1,border);
+            drawRect(x+1,y+1,x1-1,y1-1,fill);
+            if(active&&b.enabled)drawRect(x+1,y1-3,x1-1,y1-1,0xFF76B5B1);
+            drawCenteredString(fontRendererObj,fontRendererObj.trimStringToWidth(b.displayString,Math.max(0,x1-x-8)),
+                (x+x1)/2,y+6,b.enabled?0xFFF0F4F8:0xFF798794);
+        }
+    }
+
+    private void drawPlayer(){
+        if(!belongsTo(mc.theWorld)||mc.thePlayer==null)return;
+        double x=mc.thePlayer.posX,z=mc.thePlayer.posZ,y=mc.thePlayer.boundingBox.minY;
+        double u=Projection.u(x,z),v=Projection.v(x,y,z);
+        int px=(int)Math.round(view.screenX(u)),py=(int)Math.round(view.screenY(v));
+        if(px<8||py<8||px>=width-8||py>=height-8)return;
+        double yaw=Math.toRadians(mc.thePlayer.rotationYaw);
+        double dx=Projection.u(x-Math.sin(yaw),z+Math.cos(yaw))-u;
+        double dy=Projection.v(x-Math.sin(yaw),y,z+Math.cos(yaw))-v;
+        double norm=Math.hypot(dx,dy);if(norm<1e-6)return;
+        dx/=norm;dy/=norm;
+        int tx=px+(int)Math.round(dx*10),ty=py+(int)Math.round(dy*10);
+        drawRect(px-4,py-4,px+5,py+5,0xFF15232C);
+        drawRect(px-2,py-2,px+3,py+3,0xFF8BE5EE);
+        mapLine(px,py,tx,ty,0xFF8BE5EE);
+        mapLine(tx,ty,tx-(int)Math.round(dx*5+dy*3),ty-(int)Math.round(dy*5-dx*3),0xFFF0FFFF);
+        mapLine(tx,ty,tx-(int)Math.round(dx*5-dy*3),ty-(int)Math.round(dy*5+dx*3),0xFFF0FFFF);
+    }
+
+    private void mapLine(int x0,int y0,int x1,int y1,int color){
+        int steps=Math.max(Math.abs(x1-x0),Math.abs(y1-y0));
+        for(int i=0;i<=steps;i++){
+            int x=x0+(steps==0?0:Math.round((x1-x0)*i/(float)steps));
+            int y=y0+(steps==0?0:Math.round((y1-y0)*i/(float)steps));
+            drawRect(x,y,x+1,y+1,color);
+        }
+    }
+
+    private void drawCompassAndScale(){
+        if(width<220||height<180)return;
+        int x=width-17,y=Math.max(toolbarBottom+17,height-104);
+        drawRect(x-11,y-15,x+11,y+12,0xC91B2630);
+        drawCenteredString(fontRendererObj,"N",x,y-13,0xFFE5EDF3);
+        mapLine(x,y+7,x,y-2,0xFF8BE5EE);
+        mapLine(x,y-2,x-3,y+2,0xFF8BE5EE);
+        mapLine(x,y-2,x+3,y+2,0xFF8BE5EE);
+        double ideal=72/view.pixelsPerUnit(),power=Math.pow(10,Math.floor(Math.log10(ideal)));
+        double units=(ideal/power>=5?5:ideal/power>=2?2:1)*power;
+        int length=(int)Math.round(units*view.pixelsPerUnit()),end=width-36,begin=end-length,base=height-36;
+        drawRect(begin-4,base-13,end+4,base+4,0xC91B2630);
+        drawRect(begin,base,end,base+1,0xFFE5EDF3);
+        drawRect(begin,base-3,begin+1,base+3,0xFFE5EDF3);
+        drawRect(end-1,base-3,end,base+3,0xFFE5EDF3);
+        drawCenteredString(fontRendererObj,String.format(java.util.Locale.ROOT,"%.0f blocks",units),(begin+end)/2,base-12,0xFFE5EDF3);
     }
 
     private void drawDeposits(int mouseX, int mouseY) {

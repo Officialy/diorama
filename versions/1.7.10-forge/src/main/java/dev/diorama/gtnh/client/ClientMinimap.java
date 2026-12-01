@@ -766,9 +766,7 @@ public final class ClientMinimap {
                 entry.confirmedPixels = frame.detail();
                 entry.coarseShown = true;
                 entry.gpuApproximate = false;
-                entry.pixels = options.consistentShading
-                    ? PreviewTileStore.retain(entry.confirmedPixels,frame.detail())
-                    : PreviewTileStore.retain(entry.pixels, frame.detail());
+                entry.pixels = PreviewTileStore.retain(entry.pixels, frame.detail());
                 entry.pendingUpload = null;
                 entry.needsFull = true;
                 entry.savePending = false;
