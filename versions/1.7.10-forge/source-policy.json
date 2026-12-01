@@ -456,6 +456,10 @@
     {
       "path": "dev/diorama/gtnh/client/LegacyProspectingOverlay.java",
       "fqn": "dev.diorama.gtnh.client.LegacyProspectingOverlay"
+    },
+    {
+      "path": "dev/diorama/gtnh/client/LegacyVectorRenderer.java",
+      "fqn": "dev.diorama.gtnh.client.LegacyVectorRenderer"
     }
   ],
   "deferred": [

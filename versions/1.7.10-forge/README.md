@@ -347,3 +347,7 @@ The measured render-frame EMA selects stride 8 only for a first-coverage backlog
 ### GPU-resident first coverage
 
 Newly uncovered surface tiles with no CPU history can display the 128px GPU preview texture directly, avoiding glReadPixels and a second texture upload. A render-thread-owned LRU holds up to 64 previews, fenced by monotonically assigned tickets and dropped on world reset/eviction. CPU or regular GPU refinement replaces the preview as soon as its raster is uploaded; saved maps still require canonical CPU results. The resident path is disabled for SVG, anaglyph, and existing history (which requires coverage merging), and can be turned off using `-Ddiorama.gpuResidentPreview=false`. The benchmark still reads pixels for coverage/colour comparisons. Unconsumed stale tickets are bounded by the LRU.
+
+### GPU-resident vector paths
+
+SVG-style closed rectangle paths are now cached in VAO/VBO geometry and rendered with a GLSL 150 colour shader. Panning/zooming changes only transform uniforms. The cache is bounded by 64 buffers and 1.5 million vertices, and at most one new buffer is uploaded per frame. Existing Tessellator paths/raster remain fallback; resources are invalidated with tile content and session changes. This is independent of the GPU terrain readback path.

@@ -60,6 +60,10 @@ final class LegacyGpuBaker {
         RESIDENT.put(++nextTicket,id);residentCompleted++;return nextTicket;
     }
     static boolean legacyFogAvailable(){return backendAllowed&&!coreProfile;}
+    static boolean beginForeign() throws ReflectiveOperationException {
+        if(foreignBegin==null)return false;foreignBegin.invoke(null);return true;
+    }
+    static void endForeign(boolean entered) throws ReflectiveOperationException {if(entered)foreignEnd.invoke(null);}
     private static long previousFrame;
     private static int slowFrames,frameSequence;
     private static double frameEma=12;

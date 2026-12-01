@@ -943,6 +943,7 @@ public final class ClientMinimap {
         persistent = false;
         discardJob();
         LegacyGpuBaker.clearResident();
+        LegacyVectorRenderer.clear();
         completedBakes = provisionalBakes = coarseBakes = bakeSequence = 0;
         window = null;
         session = null;
@@ -1171,7 +1172,7 @@ public final class ClientMinimap {
     static String vectorStatus() {
         ClientMinimap hud=installed;
         return hud==null?"SVG paths":new StringBuilder("SVG paths: ").append(hud.vectorTiles)
-            .append(" tiles | raster fallback: ").append(hud.rasterTiles).toString();
+            .append(" tiles | raster fallback: ").append(hud.rasterTiles).append(" | ").append(LegacyVectorRenderer.stats()).toString();
     }
 
     /** Submit only immutable baked rasters to the independent, bounded vector worker. */
@@ -1269,6 +1270,7 @@ public final class ClientMinimap {
             GL11.glEnable(GL11.GL_TEXTURE_2D);
             GL11.glColor4f(1, 1, 1, 1);
             LegacyFogShader.begin(0,0,screen.mapWidth(),screen.mapHeight());
+            LegacyVectorRenderer.beginFrame();
             int vectorBudget=SVG_FRAME_PATHS;
             vectorTiles=rasterTiles=0;
             for (TileKey key : keys) {
@@ -1288,7 +1290,7 @@ public final class ClientMinimap {
                 if(options.svg && !mc.gameSettings.anaglyph && vectorBudget>0) {
                     int[] paths=vector(tile);
                     if(paths!=null&&paths.length/5<=vectorBudget) {
-                        drawVector(mesh,part,paths);
+                        if(!LegacyVectorRenderer.draw(paths,part,screen.mapWidth(),screen.mapHeight()))drawVector(mesh,part,paths);
                         vectorBudget-=paths.length/5;vectorTiles++;
                         LegacyFogShader.cover(tile.pixels,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
                         continue;
@@ -1536,6 +1538,7 @@ public final class ClientMinimap {
 
         private void cancelVector() {
             if(vectorJob!=null){vectorJob.cancel(false);VECTOR_WORKER.purge();}
+            if(paths!=null)LegacyVectorRenderer.forget(paths);
             vectorJob=null;vectorSource=null;paths=null;
         }
         private DynamicTexture texture;

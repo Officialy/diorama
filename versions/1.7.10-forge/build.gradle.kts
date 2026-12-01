@@ -323,6 +323,7 @@ val verifyArtifact = tasks.register("verifyArtifact") {
                 "dev/diorama/gtnh/client/LegacyProspectingOverlay\$Marker.class",
                 "dev/diorama/gtnh/client/ClientProxy.class",
                 "dev/diorama/gtnh/client/LegacyGpuBaker.class",
+                "dev/diorama/gtnh/client/LegacyVectorRenderer.class",
                 "dev/diorama/gtnh/client/LegacyGpuVolume.class",
                 "dev/diorama/gtnh/client/MinimapOptionsScreen.class",
                 "dev/diorama/gtnh/client/RenderSettingsScreen.class",
