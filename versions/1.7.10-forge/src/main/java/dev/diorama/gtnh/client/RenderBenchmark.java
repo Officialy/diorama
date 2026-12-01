@@ -92,10 +92,13 @@ final class RenderBenchmark {
             status="Warming GPU preview";
             LegacyGpuBaker.preview(inputs.get(0),true);
             test("GPU preview",1,0,reference);
+            test("GPU preview",Math.min(inputs.size(),LegacyGpuBaker.batchSize()),0,reference);
             status="Warming GPU refinement";
             LegacyGpuVolume.refine(inputs.get(0),true,false);
             test("GPU 1 sample",1,0,reference);
             test("GPU 4 samples",1,0,reference);
+            int gpuWorkers=Math.min(inputs.size(),Math.max(1,Math.min(4,Integer.getInteger("diorama.gpuVolumeSlots",3))));
+            if(gpuWorkers>1){test("GPU 1 sample",gpuWorkers,0,reference);test("GPU 4 samples",gpuWorkers,0,reference);}
 
             double bestPreview=Double.POSITIVE_INFINITY,bestRefine=Double.POSITIVE_INFINITY;
             for(Result r:results()){
