@@ -335,3 +335,7 @@ Both terrain shaders now use GLSL 150 and a vertex-ID fullscreen triangle with a
 ### Higher CPU concurrency
 
 CPU bake limit is now 12 (UI choices 1/2/3/4/6/8/12). Default remains conservative. Benchmark freezes up to 12 representative tiles and skips candidates beyond the available workload/CPU count. A render-frame EMA reduces effective concurrency when frame times exceed the target and gradually restores it after recovery; `-Ddiorama.adaptiveWorkers=false` locks the chosen worker count. `-Ddiorama.targetFrameMs=20` controls the target. Benchmark candidates bypass the live cap. More workers increase heap and CPU contention; benchmark locally.
+
+### Incremental capture and content-based dirty regions
+
+Up to 128 recently captured chunks retain detached raw section arrays. If exact raw state content and the section above match, and the appearance publication generation is unchanged, resolved IDs can be reused. Unknown IDs are never reused. Lighting and tints are still sampled on every capture. Exact snapshot comparison suppresses unchanged tile invalidation and preserves snapshot identity; changed sections project into canonical dirty patches, with full invalidation on availability/tint changes. Initial packet arrivals are promoted ahead of repeated refreshes (seven out of eight selections when both are queued). No hash-only equality decisions are used.

@@ -66,6 +66,9 @@ public final class ChunkCapture {
 
         Object session();
 
+        /** Optional owner-side immutable appearance publication generation. */
+        default int appearanceGeneration(){return -1;}
+
         Looks looks();
 
         int airId();
@@ -127,6 +130,11 @@ public final class ChunkCapture {
      * status. No borrowed chunk/section, callback or access object escapes into the result.
      */
     public static Result capture(Access access, Inputs inputs, int chunkX, int chunkZ) {
+        return capture(access,inputs,chunkX,chunkZ,null,null,null);
+    }
+
+    public static Result capture(Access access,Inputs inputs,int chunkX,int chunkZ,
+        @Nullable ChunkSnapshot prior,long[] @Nullable [] previousRaw,long[] @Nullable [] retainedRaw) {
         Objects.requireNonNull(access, "access");
         // This must precede even current(), session(), and every Inputs callback.
         if (!access.onThread()) throw new IllegalStateException("Chunk capture requires the source thread");
@@ -178,6 +186,7 @@ public final class ChunkCapture {
             boolean allowUnknownLooks = inputs.allowUnknownLooks();
             current(access, session);
 
+            int generation=inputs.appearanceGeneration();
             long started = TerrainMetrics.ENABLED ? System.nanoTime() : 0;
             LongOpenHashSet unique = new LongOpenHashSet();
             long[][] raw = new long[count][];
@@ -223,6 +232,9 @@ public final class ChunkCapture {
                     TerrainMetrics.record(TerrainMetrics.Phase.CAPTURE_APPEARANCE, System.nanoTime() - started);
             }
 
+            boolean reuse=prior!=null&&previousRaw!=null&&previousRaw.length==count&&prior.sectionCount()==count
+                &&prior.lookDomain()==looks&&prior.chunkX==chunkX&&prior.chunkZ==chunkZ&&prior.minSectionY==minSectionY
+                &&generation>=0&&generation==inputs.appearanceGeneration();
             int[][] sections = new int[count][];
             byte[][] blockLight = new byte[count][];
             byte[][] skyLight = new byte[count][];
@@ -234,6 +246,12 @@ public final class ChunkCapture {
             try {
                 for (int sectionIndex = 0; sectionIndex < count; sectionIndex++) {
                     long[] source = raw[sectionIndex];
+                    int[] cached=null;
+                    if(reuse&&source!=null&&Arrays.equals(source,previousRaw[sectionIndex])
+                        &&(sectionIndex+1==count||Arrays.equals(raw[sectionIndex+1],previousRaw[sectionIndex+1]))) {
+                        cached=prior.sectionIds(sectionIndex);
+                        if(cached!=null)for(int id:cached)if(id<0){cached=null;break;}
+                    }
                     int[] ids = source == null ? null : new int[4096];
                     byte[] blocks = new byte[4096];
                     byte[] sky = new byte[4096];
@@ -245,7 +263,7 @@ public final class ChunkCapture {
                         if (source != null) {
                             long state = source[cell];
                             int above = above(raw, sectionIndex, cell, rawAirId);
-                            int id = inputs.lookId(
+                            int id = cached!=null ? cached[cached.length==1?0:cell] : inputs.lookId(
                                 (int) (state >>> 16),
                                 (int) state & 65535,
                                 worldX0 + (cell & 15),
@@ -328,6 +346,7 @@ public final class ChunkCapture {
                 fog,
                 tints);
             current(access, session);
+            if(retainedRaw!=null&&retainedRaw.length==count)System.arraycopy(raw,0,retainedRaw,0,count);
             return new Result(Status.READY, snapshot, session);
         } catch (Pending | Looks.StatesRenumbered pending) {
             // Session changes win over an appearance miss raised by the same callback.

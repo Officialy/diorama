@@ -31,6 +31,9 @@ final class TerrainWindow {
     private final ChunkCapture.Status[] statuses;
     private int discoveryCursor, ready, pending, missing;
     private int appearanceCooldown;
+    private @Nullable BitSet lastChangedSections;
+    private int changeX,changeZ;
+    BitSet changedSections(int x,int z){return x==changeX&&z==changeZ?lastChangedSections:null;}
     private final java.util.Map<Long,BitSet> seen;
     private static final int SIGHT_RADIUS=12,SIGHT_SIDE=25,SIGHT_RAYS=1024,SEEN_CHUNKS=1024;
     private int sightCursor,eyeX=Integer.MIN_VALUE,eyeY,eyeZ;
@@ -227,6 +230,7 @@ final class TerrainWindow {
         if (appearanceCooldown > 0) appearanceCooldown--;
         if (appearanceCooldown == 0 && LegacyGeometryCapture.consumeChanged()) {
             appearanceCooldown = 20;
+            session.invalidateSectionCache();
             for (int slot = 0; slot < refresh.slots(); slot++) {
                 if (snapshots[slot] != null) {
                     refresh.request(slot, now, TerrainPreviewRefresh.CHANGE);
@@ -281,7 +285,9 @@ final class TerrainWindow {
         long now = System.nanoTime();
         long delay = full ? TerrainPreviewRefresh.LOAD : TerrainPreviewRefresh.CHANGE;
         // First packet coverage need not wait 750ms for existing-neighbour lighting to settle.
-        refresh.request(refresh.slot(cx, cz), now, full && !hasSnapshot(cx, cz) ? 0 : delay);
+        int slot=refresh.slot(cx,cz);
+        if(!hasSnapshot(cx,cz))refresh.prioritizeFirst(slot);
+        refresh.request(slot, now, !hasSnapshot(cx, cz) ? 0 : delay);
         // Whole/partial packet writes may also replace light; full packets replace the biome
         // columns used by already recorded neighbours to blend their one-block tint halo.
         requestNeighbours(cx, cz, now, delay);
@@ -311,7 +317,7 @@ final class TerrainWindow {
         int cx = refresh.x(slot), cz = refresh.z(slot);
         long start = TerrainMetrics.ENABLED ? System.nanoTime() : 0;
         try {
-            ChunkCapture.Result result = session.capture(cx, cz);
+            ChunkCapture.Result result = session.capture(cx, cz,snapshots[slot]);
             requireCurrent();
             outcome = result.status();
             if (outcome == ChunkCapture.Status.READY) {
@@ -342,10 +348,17 @@ final class TerrainWindow {
             statuses[slot] = outcome;
             return false;
         }
-        if (availabilityChanged != null && snapshot != null) availabilityChanged.accept(cx, cz);
-        boolean changed = snapshots[slot] != snapshot;
-        snapshots[slot] = snapshot;
-        statuses[slot] = outcome;
+        ChunkSnapshot old=snapshots[slot];
+        BitSet differences=old==null||snapshot==null?null:old.changedSections(snapshot);
+        boolean changed=old!=snapshot&&(differences==null||!differences.isEmpty());
+        if(changed&&availabilityChanged!=null){
+            changeX=cx;changeZ=cz;lastChangedSections=differences;
+            try{availabilityChanged.accept(cx,cz);}finally{lastChangedSections=null;}
+        }
+        // Preserve identity for unchanged snapshots so workers and section reuse stay valid.
+        if(changed)snapshots[slot]=snapshot;
+        else if(snapshot!=null)session.retainSectionCache(snapshot,old);
+        statuses[slot]=outcome;
         return changed;
     }
 

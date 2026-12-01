@@ -88,6 +88,25 @@ public final class ChunkSnapshot {
         return columns.clone();
     }
 
+    /** Exact detached content comparison; tint changes conservatively invalidate all sections. */
+    public java.util.BitSet changedSections(ChunkSnapshot next) {
+        java.util.BitSet dirty=new java.util.BitSet();
+        if(next==null||next.lookDomain!=lookDomain||next.minSectionY!=minSectionY
+            ||next.chunkX!=chunkX||next.chunkZ!=chunkZ||next.airId!=airId||next.hasSkyLight!=hasSkyLight
+            ||next.sections.length!=sections.length||next.fogRGB!=fogRGB
+            ||!java.util.Arrays.equals(tints.grass(),next.tints.grass())
+            ||!java.util.Arrays.equals(tints.foliage(),next.tints.foliage())
+            ||!java.util.Arrays.equals(tints.dryFoliage(),next.tints.dryFoliage())
+            ||!java.util.Arrays.equals(tints.water(),next.tints.water())){
+            dirty.set(0,sections.length);return dirty;
+        }
+        for(int i=0;i<sections.length;i++)if(!java.util.Arrays.equals(sections[i],next.sections[i])
+            ||!java.util.Arrays.equals(blockLight[i],next.blockLight[i])
+            ||!java.util.Arrays.equals(skyLight[i],next.skyLight[i]))dirty.set(i);
+        if(dirty.isEmpty()&&(maxY!=next.maxY||!java.util.Arrays.equals(surface,next.surface)))dirty.set(0,sections.length);
+        return dirty;
+    }
+
     public int airId() {
         return this.airId;
     }

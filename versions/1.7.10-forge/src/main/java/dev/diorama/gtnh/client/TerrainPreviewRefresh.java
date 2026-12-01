@@ -90,6 +90,8 @@ final class TerrainPreviewRefresh {
         revision++;
     }
 
+    void prioritizeFirst(int slot){if(slot>=0)initial.set(slot);}
+
     void inherit(int slot, TerrainPreviewRefresh previous, int priorSlot) {
         if (!previous.initial.get(priorSlot)) initial.clear(slot);
         if (previous.queued(priorSlot)) deadlines[slot] = previous.deadlines[priorSlot];
@@ -122,7 +124,7 @@ final class TerrainPreviewRefresh {
         int selected = -1;
         // First capture is distance-prioritized. Every fourth selection permits a fair refresh,
         // so constant nearby edits cannot monopolize the queue.
-        if (radius > 1 && (++selections & 3) != 0) {
+        if (radius > 1 && (++selections & 7) != 0) {
             for (int slot : order) {
                 if (initial.get(slot) && queued.get(slot) && !attempted.get(slot)
                     && now - deadlines[slot] >= 0) {

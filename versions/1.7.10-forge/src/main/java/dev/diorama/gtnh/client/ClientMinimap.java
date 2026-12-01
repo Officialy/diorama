@@ -270,29 +270,19 @@ public final class ClientMinimap {
     public static void blockChanged(World world, int cx, int cz, int x, int y, int z) {
         TerrainWindow input = eventWindow(world);
         if (input == null || !input.contains(cx, cz)) return;
-        input.blockChanged(cx, cz, x, z);
-        for (var entry : installed.tiles.entrySet()) {
-            if (!DirtyTerrainTiles.intersectsChunk(entry.getKey(), cx, cz)) continue;
-            entry.getValue()
-                .invalidate(
-                    DirtyTerrainTiles.block(entry.getKey(), cx * 16 + x, y, cz * 16 + z),
-                    entry.getKey()
-                        .isCave());
-        }
+        input.blockChanged(cx, cz, x, z); // Invalidate only when the new detached data differs.
     }
 
     public static void chunkFilled(World world, int cx, int cz, boolean full) {
         TerrainWindow input = eventWindow(world);
         if (input == null) return;
         input.chunkFilled(cx, cz, full);
-        if (input.near(cx, cz)) installed.dirtyHalo(cx, cz);
     }
 
     public static void chunkUnloaded(World world, int cx, int cz) {
         TerrainWindow input = eventWindow(world);
         if (input == null) return;
         input.chunkUnloaded(cx, cz);
-        if (input.near(cx, cz)) installed.dirtyHalo(cx, cz);
     }
 
     private void dirtyHalo(int cx, int cz) {
@@ -313,11 +303,15 @@ public final class ClientMinimap {
         for (var entry : tiles.entrySet()) {
             if (!DirtyTerrainTiles.intersectsChunk(entry.getKey(), cx, cz)) continue;
             if (window != null && !window.hasSnapshot(cx, cz)) entry.getValue().coverageChanged = true;
-            entry.getValue()
-                .invalidate(
-                    DirtyTerrainTiles.chunk(entry.getKey(), cx, cz),
-                    entry.getKey()
-                        .isCave());
+            BitSet sections=window==null?null:window.changedSections(cx,cz);
+            BitSet dirty;
+            if(sections==null)dirty=DirtyTerrainTiles.chunk(entry.getKey(),cx,cz);
+            else{
+                dirty=new BitSet();
+                for(int y=sections.nextSetBit(0);y>=0;y=sections.nextSetBit(y+1))
+                    dirty.or(DirtyTerrainTiles.section(entry.getKey(),cx,y,cz));
+            }
+            entry.getValue().invalidate(dirty,entry.getKey().isCave());
         }
     }
 

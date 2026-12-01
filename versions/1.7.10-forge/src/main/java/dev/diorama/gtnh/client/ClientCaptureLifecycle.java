@@ -266,6 +266,8 @@ public final class ClientCaptureLifecycle {
         private final ClientBiomeColors biomes;
         private final Map<Long, Integer> missing = new HashMap<>();
         private final Long2IntOpenHashMap captureLooks = new Long2IntOpenHashMap();
+        private final java.util.LinkedHashMap<ChunkSnapshot,long[][]> sectionCache=new java.util.LinkedHashMap<>(128,.75f,true);
+        private int sectionGeneration=-1;
         private static final int NOT_CACHED = -2;
         private static final int CONTEXTUAL_GRASS = -3;
 
@@ -344,10 +346,30 @@ public final class ClientCaptureLifecycle {
         }
 
         /** Explicit capture; preparation and snapshot production share one raw-state read. */
-        public ChunkCapture.Result capture(int chunkX, int chunkZ) {
+        public ChunkCapture.Result capture(int chunkX,int chunkZ){return capture(chunkX,chunkZ,null);}
+
+        void invalidateSectionCache(){sectionCache.clear();sectionGeneration=-1;}
+        void retainSectionCache(ChunkSnapshot fresh,@Nullable ChunkSnapshot old){
+            long[][] raw=sectionCache.remove(fresh);if(raw!=null&&old!=null)sectionCache.put(old,raw);
+        }
+
+        @Override public int appearanceGeneration(){return looks().used();}
+
+        public ChunkCapture.Result capture(int chunkX,int chunkZ,@Nullable ChunkSnapshot previous) {
             this.captureLooks.clear();
             try {
-                return ChunkCapture.capture(this.access, this, chunkX, chunkZ);
+                int generation=appearanceGeneration();
+                if(sectionGeneration!=generation){sectionCache.clear();sectionGeneration=generation;}
+                long[][] before=previous==null?null:sectionCache.get(previous);
+                long[][] raw=new long[16][];
+                ChunkCapture.Result result=ChunkCapture.capture(this.access,this,chunkX,chunkZ,previous,before,raw);
+                if(sectionGeneration!=appearanceGeneration()){sectionCache.clear();sectionGeneration=appearanceGeneration();}
+                if(result.status()==ChunkCapture.Status.READY&&result.snapshot()!=null){
+                    if(previous!=null)sectionCache.remove(previous);
+                    if(sectionCache.size()>=128)sectionCache.remove(sectionCache.keySet().iterator().next());
+                    sectionCache.put(result.snapshot(),raw);
+                }
+                return result;
             } finally {
                 this.captureLooks.clear();
             }
