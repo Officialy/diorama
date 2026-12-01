@@ -55,14 +55,20 @@ final class LegacyGpuVolume {
 
     private static short[] pack(ChunkSnapshot chunk){
         synchronized(PACKED){short[] cached=PACKED.get(chunk);if(cached!=null)return cached;}
-        short[] data=new short[65536];
+        short[] data=new short[65537];
+        int nonAir=0;
         for(int s=0;s<16;s++){
             int[] ids=chunk.sectionIds(s);
             if(ids==null||ids.length==1){
                 int id=ids==null?chunk.airId():ids[0];
                 java.util.Arrays.fill(data,s*4096,(s+1)*4096,(short)(id<0?65535:id));
-            }else for(int i=0;i<4096;i++)data[s*4096+i]=(short)(ids[i]<0?65535:ids[i]);
+                if(id!=chunk.airId())nonAir|=1<<s;
+            }else for(int i=0;i<4096;i++){
+                data[s*4096+i]=(short)(ids[i]<0?65535:ids[i]);
+                if(ids[i]!=chunk.airId())nonAir|=1<<s;
+            }
         }
+        data[65536]=(short)nonAir;
         synchronized(PACKED){
             if(PACKED.size()>=512)PACKED.remove(PACKED.keySet().iterator().next());
             PACKED.put(chunk,data);
@@ -88,11 +94,12 @@ final class LegacyGpuVolume {
         java.util.Set<ChunkSnapshot> pinned=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         for(ChunkSnapshot chunk:chunks)if(chunk!=null)pinned.add(chunk);
         if(pageStaging==null)pageStaging=BufferUtils.createShortBuffer(65536);
-        if(mapStaging==null)mapStaging=BufferUtils.createShortBuffer(GRID_X*GRID_Z);
+        if(mapStaging==null)mapStaging=BufferUtils.createShortBuffer(GRID_X*GRID_Z*2);
         mapStaging.clear();
         for(int i=0;i<chunks.length;i++){
             ChunkSnapshot chunk=chunks[i];
-            if(chunk==null){mapStaging.put((short)0);continue;}
+            int mapIndex=(i/GRID_X)*GRID_X*2+i%GRID_X;
+            if(chunk==null){mapStaging.put(mapIndex,(short)0);mapStaging.put(mapIndex+GRID_X,(short)-1);continue;}
             Integer page=PAGES.get(chunk);
             if(page==null){
                 if(nextPage<atlasCapacity)page=nextPage++;
@@ -104,17 +111,17 @@ final class LegacyGpuVolume {
                     }
                     if(page==null)throw new IllegalStateException("GPU chunk atlas exhausted");
                 }
-                pageStaging.clear();pageStaging.put(packed[i]).flip();
+                pageStaging.clear();pageStaging.put(packed[i],0,65536).flip();
                 GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D,0,0,0,page,256,256,1,
                     GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,pageStaging);
                 PAGES.put(chunk,page);pageUploads++;UPLOAD_BYTES.addAndGet(131072);
             }else pageHits++;
-            mapStaging.put(page.shortValue());
+            mapStaging.put(mapIndex,page.shortValue());
+            mapStaging.put(mapIndex+GRID_X,packed[i][65536]);
         }
-        mapStaging.flip();
-        GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D,0,0,0,0,GRID_X,GRID_Z,1,
+        GL12.glTexSubImage3D(GL12.GL_TEXTURE_3D,0,0,0,0,GRID_X*2,GRID_Z,1,
             GL30.GL_RED_INTEGER,GL11.GL_UNSIGNED_SHORT,mapStaging);
-        UPLOAD_BYTES.addAndGet(GRID_X*GRID_Z*2);
+        UPLOAD_BYTES.addAndGet(GRID_X*GRID_Z*4);
     }
     private static ByteBuffer readStaging;
     private static ShortBuffer voxelStaging;
@@ -132,6 +139,9 @@ final class LegacyGpuVolume {
         + "ivec2 q=c.xy+ivec2(chunkOffset);ivec2 g=q/16;"
         + "uint page=texelFetch(voxels,ivec3(g,0),0).r;if(page==0u)return 65535u;"
         + "ivec2 local=q%16;return texelFetch(voxels,ivec3(local.y*16+local.x,c.z,int(page)),0).r;}"
+        + "bool emptySection(ivec3 c){if(atlasMode==0)return false;ivec2 g=(c.xy+ivec2(chunkOffset))/16;"
+        + "uint page=texelFetch(voxels,ivec3(g,0),0).r;if(page==0u)return false;"
+        + "uint mask=texelFetch(voxels,ivec3(g+ivec2(9,0),0),0).r;return (mask&(1u<<uint(c.z/16)))==0u;}"
         + "bool opaqueAt(vec3 p,ivec3 origin){ivec3 c=ivec3(floor(p));"
         + "if(all(equal(c,origin)))return false;"
         + "if(c.x<0||c.x>=128||c.y<0||c.y>=400||c.z<0||c.z>=int(top))return false;"
@@ -147,6 +157,9 @@ final class LegacyGpuVolume {
         + "float trans=1.0;vec3 sum=vec3(0);bool topFace=true;"
         + "for(int step=0;step<800;step++){ivec3 c=ivec3(floor(x),floor(z),floor(y));"
         + "if(c.x<0||c.x>=128||c.y<0||c.y>=400||c.z<0||c.z>=int(top))break;"
+        + "if(emptySection(c)){float dy=max(mod(y,16.0),0.0001);"
+        + "float dz=max(mod(z+chunkOffset.y,16.0)/k,0.0001);float jump=min(dy,dz)+0.0001;"
+        + "topFace=dy<=dz;y-=jump;z-=jump*k;continue;}"
         + "int id=int(voxelAt(c));if(id==65535)return vec4(0);"
         + "vec3 local=vec3(fract(x),fract(y),fract(z));"
         + "float ty=max(local.y,0.0001);float tz=max(local.z/k,0.0001);float exit=min(ty,tz);"

@@ -207,13 +207,18 @@ try:
     print("Voxel GPU fixture:",known,unknown,"four-sample and depth lighting coverage",lit)
     atlas=(C.c_ushort*(256*256*2))()
     for z in range(26):
-        for x in range(9): atlas[z*256+x]=1 if x<4 else 0
+        for x in range(9):
+            atlas[z*256+x]=1 if x<4 else 0
+            atlas[z*256+x+9]=1 if x<4 else 65535
     for i in range(256): atlas[65536+i]=1
     texture(0,0x806F,256,256,atlas,0x8234,0x8D94,0x1403,2)
     uniforms(p,{"atlasMode":1,"chunkOffset":(0.0,7.0),"depthLighting":0})
     triangle(512)
     assert pixel(32,24)==known and pixel(400,24)==unknown,(pixel(32,24),pixel(400,24),known,unknown)
-    print("Chunk atlas fixture: page lookup and unknown coverage agree with dense input")
+    uniforms(p,{"top":32.0})
+    triangle(512)
+    assert pixel(32,24)[3]==255 and pixel(400,24)[3]==0,(pixel(32,24),pixel(400,24))
+    print("Chunk atlas fixture: page lookup, empty-section skipping and unknown coverage")
     use(0);delete_program(p)
 
     # Exercise the actual native vector shader and vertex attribute layout in both profiles.
