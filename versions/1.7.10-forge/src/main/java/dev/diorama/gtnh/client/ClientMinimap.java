@@ -1192,15 +1192,14 @@ public final class ClientMinimap {
             try{
                 float[] next=tile.nativeJob.get();
                 if(next!=null&&next.length>0){
-                    if(tile.faces!=null)LegacyVectorRenderer.forget(tile.faces);
-                    tile.faces=next;
+                    tile.pendingFaces=next;
                 }
             }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
             catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException failed){LOG.debug("Native vector fallback",failed);}
             finally{tile.nativeJob=null;}
         }
         if(window==null||!window.hasReady(key))return tile.faces;
-        if(tile.nativeJob==null&&tile.nativeRevision!=tile.revision&&System.nanoTime()>=tile.nextNativeUpdate){
+        if(tile.nativeJob==null&&tile.pendingFaces==null&&tile.nativeRevision!=tile.revision&&System.nanoTime()>=tile.nextNativeUpdate){
             if(!nativeCache.containsKey(key)&&nativeCache.size()>=NATIVE_CACHE_LIMIT){
                 TileKey victim=null;
                 for(TileKey k:nativeCache.keySet())if(!vectorWanted.contains(k)){victim=k;break;}
@@ -1225,14 +1224,13 @@ public final class ClientMinimap {
             try{
                 int[] next=tile.vectorJob.get();
                 if(next!=null){
-                    if(tile.paths!=null)LegacyVectorRenderer.forget(tile.paths);
-                    tile.paths=next;
+                    tile.pendingPaths=next;
                 }
             }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
             catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException failure){LOG.debug("Diorama vector tile fell back to raster",failure);}
             finally{tile.vectorJob=null;}
         }
-        if(source!=null&&tile.vectorJob==null&&tile.vectorSource!=source&&System.nanoTime()>=tile.nextVectorUpdate){
+        if(source!=null&&tile.vectorJob==null&&tile.pendingPaths==null&&tile.vectorSource!=source&&System.nanoTime()>=tile.nextVectorUpdate){
             try{
                 tile.vectorJob=VECTOR_WORKER.submit(()->MapViewportController.vectorPaths(source,SVG_PATH_LIMIT));
                 tile.vectorSource=source;
@@ -1346,6 +1344,15 @@ public final class ClientMinimap {
                 float[] faces=nativeMode&&gpuBudget>0?nativeVector(key,tile):null;
                 if(options.svg && !options.nativeVector && !mc.gameSettings.anaglyph && (gpuBudget>0||vectorBudget>0)) {
                     int[] paths=vector(tile);
+                    if(tile.pendingPaths!=null&&tile.pendingPaths.length/5<=gpuBudget
+                        &&LegacyVectorRenderer.draw(tile.pendingPaths,part,screen.mapWidth(),screen.mapHeight())){
+                        if(tile.paths!=null)LegacyVectorRenderer.forget(tile.paths);
+                        tile.paths=tile.pendingPaths;tile.pendingPaths=null;
+                        gpuBudget-=tile.paths.length/5;vectorTiles++;
+                        LegacyFogShader.cover(tile.pixels,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
+                        continue;
+                    }
+                    if(paths==null&&tile.pendingPaths!=null){paths=tile.pendingPaths;tile.paths=paths;tile.pendingPaths=null;}
                     if(paths!=null) {
                         int count=paths.length/5;
                         boolean rendered=count<=gpuBudget&&LegacyVectorRenderer.draw(paths,part,screen.mapWidth(),screen.mapHeight());
@@ -1374,7 +1381,12 @@ public final class ClientMinimap {
                 LegacyFogShader.cover(tile.uploaded,part.x0(),part.y0(),part.x1(),part.y1(),part.u0(),part.v0(),part.u1(),part.v1());
                 }
                 // Preserve the normal raster underneath incomplete native geometry.
-                if(faces!=null&&faces.length/36<=gpuBudget
+                if(nativeMode&&tile.pendingFaces!=null&&tile.pendingFaces.length/36<=gpuBudget
+                    &&LegacyVectorRenderer.draw(tile.pendingFaces,part,screen.mapWidth(),screen.mapHeight())){
+                    if(tile.faces!=null)LegacyVectorRenderer.forget(tile.faces);
+                    tile.faces=tile.pendingFaces;tile.pendingFaces=null;
+                    gpuBudget-=tile.faces.length/36;nativeTiles++;nativeDrawn.add(key);
+                }else if(faces!=null&&faces.length/36<=gpuBudget
                     &&LegacyVectorRenderer.draw(faces,part,screen.mapWidth(),screen.mapHeight())){
                     gpuBudget-=faces.length/36;nativeTiles++;nativeDrawn.add(key);
                 }
@@ -1601,21 +1613,23 @@ public final class ClientMinimap {
         }
 
         private int[] pixels, uploaded;
-        private int @Nullable [] vectorSource,paths;
+        private int @Nullable [] vectorSource,paths,pendingPaths;
         private @Nullable Future<int[]> vectorJob;
         private @Nullable Future<float[]> nativeJob;
-        private float @Nullable [] faces;
+        private float @Nullable [] faces,pendingFaces;
         private long nativeRevision=-1,nextNativeUpdate,nextVectorUpdate;
         private void cancelNative(){
             if(nativeJob!=null){nativeJob.cancel(false);VECTOR_WORKER.purge();}
             if(faces!=null)LegacyVectorRenderer.forget(faces);
-            nativeJob=null;faces=null;nativeRevision=-1;nextNativeUpdate=0;
+            if(pendingFaces!=null)LegacyVectorRenderer.forget(pendingFaces);
+            nativeJob=null;faces=null;pendingFaces=null;nativeRevision=-1;nextNativeUpdate=0;
         }
 
         private void cancelVector() {
             if(vectorJob!=null){vectorJob.cancel(false);VECTOR_WORKER.purge();}
             if(paths!=null)LegacyVectorRenderer.forget(paths);
-            vectorJob=null;vectorSource=null;paths=null;nextVectorUpdate=0;
+            if(pendingPaths!=null)LegacyVectorRenderer.forget(pendingPaths);
+            vectorJob=null;vectorSource=null;paths=null;pendingPaths=null;nextVectorUpdate=0;
         }
         private DynamicTexture texture;
         private int id = -1;

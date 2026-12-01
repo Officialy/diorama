@@ -381,3 +381,5 @@ Native and raster-derived vector jobs retain the last successful geometry while 
 ### GPU compatibility diagnostics
 
 GPU submissions now temporarily unbind and restore external pack/unpack buffers instead of refusing any nonzero binding. Preview and voxel readback faults switch to a synchronous compatibility path rather than permanently disabling the entire renderer; `-Ddiorama.gpuAsyncReadback=false` explicitly selects that path for testing. Status and benchmark failure rows expose the last recorded backend failure reason (shared across candidates of the same GPU backend). This is a defensive fix for potential runtime incompatibilities, not proof of the specific failure seen on the user's Angelica instance.
+
+Vector geometry swaps are additionally deferred until the replacement has actually been drawn from its GPU buffer; a full upload budget no longer makes the previous mesh disappear for a frame. Pending native meshes remain bounded by the visible mesh cache.

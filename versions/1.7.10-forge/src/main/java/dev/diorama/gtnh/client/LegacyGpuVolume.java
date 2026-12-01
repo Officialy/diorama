@@ -212,7 +212,7 @@ final class LegacyGpuVolume {
 
     static int @Nullable [] refine(TerrainPreview.Work work, boolean enabled, boolean four) {
         if(!enabled)return null;
-        if(!LegacyGpuBaker.backendAvailable()||failed){lastFailure=failed?"voxel backend disabled: "+lastFailure:LegacyGpuBaker.backendStatus();return null;}
+        if(!LegacyGpuBaker.backendAvailable()||failed){if(!failed)lastFailure=LegacyGpuBaker.backendStatus();return null;}
         if(work.key().isCave()){lastFailure="cave tile unsupported";return null;}
         if(!PREPARING.tryAcquire()){lastFailure="voxel slots busy";return null;}
         try {

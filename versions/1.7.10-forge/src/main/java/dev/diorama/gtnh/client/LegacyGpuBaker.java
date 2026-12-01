@@ -164,7 +164,7 @@ final class LegacyGpuBaker {
 
     private static int @Nullable [] requestPreview(TerrainPreview.Work work,boolean enabled,boolean resident){
         if(!enabled)return null;
-        if(!backendAllowed||failed){lastFailure=failed?"preview backend disabled: "+lastFailure:backendStatus;return null;}
+        if(!backendAllowed||failed){if(!failed)lastFailure=backendStatus;return null;}
         if(work.key().isCave()){lastFailure="cave tile unsupported";return null;}
         if(!PREVIEW_SLOTS.tryAcquire()){lastFailure="preview slots busy";return null;}
         CompletableFuture<int[]> future=new CompletableFuture<>();
