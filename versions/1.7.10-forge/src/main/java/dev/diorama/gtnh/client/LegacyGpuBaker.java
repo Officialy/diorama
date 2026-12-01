@@ -46,6 +46,19 @@ final class LegacyGpuBaker {
     private static boolean foreignLookup;
     private static boolean coreProfile;
     private static int triangleVao;
+    private static final java.util.LinkedHashMap<Integer,Integer> RESIDENT=new java.util.LinkedHashMap<>(64,.75f,true);
+    private static final java.util.ArrayDeque<Integer> RETIRED=new java.util.ArrayDeque<>();
+    private static int nextTicket;
+    private static long residentCompleted;
+
+    static int residentTexture(int ticket){Integer id=RESIDENT.get(ticket);return id==null?-1:id;}
+    static void releaseResident(int ticket){Integer id=RESIDENT.remove(ticket);if(id!=null)RETIRED.add(id);}
+    static void clearResident(){RETIRED.addAll(RESIDENT.values());RESIDENT.clear();}
+    private static int publishResident(int id){
+        while(RESIDENT.size()>=64)releaseResident(RESIDENT.keySet().iterator().next());
+        if(nextTicket==Integer.MAX_VALUE){clearResident();nextTicket=0;}
+        RESIDENT.put(++nextTicket,id);residentCompleted++;return nextTicket;
+    }
     static boolean legacyFogAvailable(){return backendAllowed&&!coreProfile;}
     private static long previousFrame;
     private static int slowFrames,frameSequence;
@@ -145,6 +158,18 @@ final class LegacyGpuBaker {
         }
     }
 
+    /** First-coverage only; returns a ticket, never an OpenGL object to a worker. */
+    static int residentPreview(TerrainPreview.Work work){
+        if(!ClientMinimap.options().gpuPreview||!backendAllowed||failed||work.key().isCave()||PENDING.get()!=null)return 0;
+        try{
+            float[] columns=work.gpuColumns();
+            double origin=work.key().minV()/Projection.sin();
+            float offset=(float)(origin-Math.floor(origin));
+            int[] result=submit(new FutureTask<>(()->work.stillCurrent()?bake(columns,offset,true):null));
+            return result!=null&&result.length==1?result[0]:0;
+        }catch(RuntimeException|LinkageError unavailable){return 0;}
+    }
+
     static int @Nullable [] submit(FutureTask<int[]> task) {
         if (!PENDING.compareAndSet(null,task)) return null;
         try {
@@ -180,6 +205,7 @@ final class LegacyGpuBaker {
         boolean foreign=false;
         try{
             if(foreignBegin!=null){foreignBegin.invoke(null);foreign=true;}
+            while(!RETIRED.isEmpty())GL11.glDeleteTextures(RETIRED.removeFirst());
             if(task!=null&&!task.isCancelled()){
                 if(backendAllowed)task.run();else task.cancel(false);
             }
@@ -198,7 +224,8 @@ final class LegacyGpuBaker {
 
     static String stats() {
         return new StringBuilder(ClientMinimap.options().gpuPreview ? "enabled" : "off").append(", completed=").append(COMPLETED.get())
-            .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed).toString();
+            .append(", fallback=").append(FALLBACKS.get()).append(", disabled=").append(failed)
+            .append(", resident previews=").append(residentCompleted).append(", live resident=").append(RESIDENT.size()).toString();
     }
 
     // Explicit state snapshot: attribute stacks and fixed-function alpha test are invalid in core GL.
@@ -284,7 +311,9 @@ final class LegacyGpuBaker {
         return id;
     }
 
-    private static int @Nullable [] bake(float[] data, float offset) {
+    private static int @Nullable [] bake(float[] data,float offset){return bake(data,offset,false);}
+
+    private static int @Nullable [] bake(float[] data, float offset,boolean resident) {
         if (!GLContext.getCapabilities().OpenGL32
             || GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING) != 0
             || GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING) != 0) return null;
@@ -338,6 +367,7 @@ final class LegacyGpuBaker {
             GL20.glUniform2f(GL20.glGetUniformLocation(program, "pitch"), (float) Projection.sin(), (float) Projection.cos());
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "offset"), offset);
             drawTriangle();
+            if(resident){int ticket=publishResident(output);output=0;return new int[]{ticket};}
             if(pixelStaging==null)pixelStaging=BufferUtils.createByteBuffer(SIZE*SIZE*4);
             ByteBuffer result=pixelStaging;result.clear();
             GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 4);

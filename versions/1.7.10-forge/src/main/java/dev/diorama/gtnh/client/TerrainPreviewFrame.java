@@ -12,7 +12,10 @@ import dev.diorama.gtnh.capture.PreviewTileStore;
 
 /** Detached, read-only pixel arrays. An unaccepted frame never writes to disk. */
 record TerrainPreviewFrame(int @Nullable [] detail, int @Nullable [] overview, @Nullable String storageFailure,
-    boolean needsSave, boolean gpuApproximate) {
+    boolean needsSave, boolean gpuApproximate,int residentTicket) {
+
+    TerrainPreviewFrame(int @Nullable [] detail,int @Nullable [] overview,@Nullable String storageFailure,
+        boolean needsSave,boolean gpuApproximate){this(detail,overview,storageFailure,needsSave,gpuApproximate,0);}
 
     TerrainPreviewFrame(int @Nullable [] detail, int @Nullable [] overview, @Nullable String storageFailure,
         boolean needsSave) {
@@ -63,7 +66,7 @@ record TerrainPreviewFrame(int @Nullable [] detail, int @Nullable [] overview, @
     }
 
     void save(PreviewTileStore store, TileKey key) throws IOException {
-        if (this.gpuApproximate) throw new IllegalStateException("Approximate GPU terrain cannot be persisted");
+        if (this.gpuApproximate||this.residentTicket!=0) throw new IllegalStateException("Approximate GPU terrain cannot be persisted");
         if (!this.needsSave) return;
         // L0 is authoritative. If a later overview write fails, it can be rebuilt from L0.
         store.write(key, this.detail);

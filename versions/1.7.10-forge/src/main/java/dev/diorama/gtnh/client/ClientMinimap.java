@@ -550,7 +550,10 @@ public final class ClientMinimap {
                 boolean canonical = TerrainPreviewFrame.requiresCanonical(persistent,selected.isCave(),entry.gpuApproximate);
                 int previewStride = LegacyGpuBaker.adaptiveStride(options.stride,
                     coarse&&entry.pixels==null&&chooseMissing(live)!=null);
-                TerrainPreviewJob job = coarse ? TerrainPreviewJob.startCoarse(work, history, previewStride, () -> LegacyGpuBaker.preview(work))
+                boolean resident=coarse&&history==null&&!options.svg&&!mc.gameSettings.anaglyph&&options.gpuPreview
+                    &&Boolean.parseBoolean(System.getProperty("diorama.gpuResidentPreview","true"));
+                TerrainPreviewJob job = coarse ? (resident?TerrainPreviewJob.startResidentCoarse(work,previewStride,()->LegacyGpuBaker.residentPreview(work))
+                    :TerrainPreviewJob.startCoarse(work, history, previewStride, () -> LegacyGpuBaker.preview(work)))
                     : options.progressive ? (canonical ? TerrainPreviewJob.startRefined(work,history,patches)
                         : TerrainPreviewJob.startRefined(work, history, patches, () -> LegacyGpuVolume.refine(work)))
                         : patches == null ? TerrainPreviewJob.startDetail(work, history)
@@ -698,6 +701,7 @@ public final class ClientMinimap {
             boolean sameHistory = entry.jobHistory == entry.pixels;
             entry.jobHistory = null;
             if (key.layer() != layer || !sameHistory) {
+                if(frame!=null)LegacyGpuBaker.releaseResident(frame.residentTicket());
                 entry.needsFull = true;
                 continue;
             }
@@ -712,6 +716,10 @@ public final class ClientMinimap {
             // The session and history checks above still fence world changes and disk restores.
             boolean stable = entry.jobRevision == entry.revision && window.topY(key) == entry.jobTop;
             if (coarse) {
+                if(frame.residentTicket()!=0){
+                    LegacyGpuBaker.releaseResident(entry.residentTicket);
+                    entry.residentTicket=frame.residentTicket();
+                }
                 if (!entry.coarseShown && !entry.gpuApproximate) entry.confirmedPixels = entry.pixels;
                 entry.coarseShown = true;
                 entry.coarseRevision = entry.jobRevision;
@@ -828,6 +836,7 @@ public final class ClientMinimap {
         if (oldest == null || victim == null) return false;
         cache.remove(victim);
         oldest.cancelVector();
+        LegacyGpuBaker.releaseResident(oldest.residentTicket);
         if (detail && !victim.isCave() && options.history > 0) {
             int[] confirmed = oldest.coarseShown || oldest.gpuApproximate ? oldest.confirmedPixels : oldest.pixels;
             if (confirmed != null) {
@@ -933,6 +942,7 @@ public final class ClientMinimap {
         io.reset(null);
         persistent = false;
         discardJob();
+        LegacyGpuBaker.clearResident();
         completedBakes = provisionalBakes = coarseBakes = bakeSequence = 0;
         window = null;
         session = null;
@@ -1006,7 +1016,7 @@ public final class ClientMinimap {
                 .draw(mc, event.resolution.getScaledWidth(), event.resolution.getScaledHeight(), view, key -> {
                     CachedTile tile = tiles.get(key);
                     if (tile != null) tile.lastViewed = ++viewSequence;
-                    return tile == null || tile.pixels == null ? -1 : tile.id;
+                    return displayTexture(tile,mc);
                 }, key -> { CachedTile tile=tiles.get(key); return tile==null?null:tile.uploaded; },
                     ClientWaypoints.visibleBook(mc),
                     options.size(),
@@ -1027,6 +1037,15 @@ public final class ClientMinimap {
         } finally {
             drawing = null;
         }
+    }
+
+    private static int displayTexture(@Nullable CachedTile tile,Minecraft mc){
+        if(tile==null)return -1;
+        if(tile.id>0&&tile.uploaded!=null){
+            if(tile.residentTicket!=0){LegacyGpuBaker.releaseResident(tile.residentTicket);tile.residentTicket=0;}
+            return tile.id;
+        }
+        return !mc.gameSettings.anaglyph&&!options().svg?LegacyGpuBaker.residentTexture(tile.residentTicket):-1;
     }
 
     private static List<TileKey> mapWanted(MapViewportController view, int layer) {
@@ -1257,7 +1276,7 @@ public final class ClientMinimap {
                 MapViewportController.Tile part = view.clip(key);
                 if (part == null) continue;
                 CachedTile tile = tileFor(key);
-                if (tile == null || tile.pixels == null) continue;
+                if (tile == null || tile.pixels == null && displayTexture(tile,mc)<=0) continue;
                 tile.lastViewed = ++viewSequence;
                 if (preferred == 1 && key.lod() == 0) {
                     CachedTile parent = overviews.get(key.parent());
@@ -1275,9 +1294,10 @@ public final class ClientMinimap {
                         continue;
                     }
                 }
-                if(tile.id<=0)continue;
+                int display=displayTexture(tile,mc);
+                if(display<=0)continue;
                 rasterTiles++;
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, tile.id);
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D,display);
                 LegacyMinimapDraw.filter(view.pixelsPerUnit() * (1 << key.lod()));
                 if (!mapCurrent(mc, screen, shown, shownTextures, drawnLayer)) return;
                 mesh.startDrawingQuads();
@@ -1520,6 +1540,7 @@ public final class ClientMinimap {
         }
         private DynamicTexture texture;
         private int id = -1;
+        private int residentTicket;
 
         private void release(ProbeGlState state) {
             DynamicTexture old = texture;

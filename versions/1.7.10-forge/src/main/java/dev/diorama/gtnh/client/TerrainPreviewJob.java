@@ -65,6 +65,15 @@ public final class TerrainPreviewJob implements AutoCloseable {
         }), workerLimit());
     }
 
+    static @Nullable TerrainPreviewJob startResidentCoarse(TerrainPreview.Work work,int stride,
+        java.util.function.IntSupplier accelerator){
+        return startParallel(()->{
+            int ticket=accelerator.getAsInt();
+            if(ticket>0)return new TerrainPreviewFrame(null,null,null,false,false,ticket);
+            return detailFrame(()->work.bakeCoarse(null,stride));
+        },workerLimit());
+    }
+
     static @Nullable TerrainPreviewJob startHighResolution(TerrainPreview.Work work) {
         return startParallel(() -> detailFrame(work::bakeHighResolution), workerLimit());
     }

@@ -343,3 +343,7 @@ Up to 128 recently captured chunks retain detached raw section arrays. If exact 
 ### Adaptive stride and bounded patch refinements
 
 The measured render-frame EMA selects stride 8 only for a first-coverage backlog with spare frame-time headroom, falls back to stride 4 under pressure, and otherwise respects the selected stride. `-Ddiorama.adaptiveStride=false` locks the selected stride; `-Ddiorama.adaptiveCapture=false` disables halving the capture time budget during slow frames. Known surface tile edits with unchanged projection height now refine at most 64 dirty patches per job instead of falling back to a full tile solely due to patch count. A stable job clears only its own mask; persistence waits until all dirty regions have been processed. New tiles, changed maximum height and cave slices still require full passes.
+
+### GPU-resident first coverage
+
+Newly uncovered surface tiles with no CPU history can display the 128px GPU preview texture directly, avoiding glReadPixels and a second texture upload. A render-thread-owned LRU holds up to 64 previews, fenced by monotonically assigned tickets and dropped on world reset/eviction. CPU or regular GPU refinement replaces the preview as soon as its raster is uploaded; saved maps still require canonical CPU results. The resident path is disabled for SVG, anaglyph, and existing history (which requires coverage merging), and can be turned off using `-Ddiorama.gpuResidentPreview=false`. The benchmark still reads pixels for coverage/colour comparisons. Unconsumed stale tickets are bounded by the LRU.
